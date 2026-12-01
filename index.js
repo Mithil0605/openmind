@@ -1513,12 +1513,13 @@ function sanitizeEntry(item) {
     id: item.id,
     text: item.text.slice(0, MAX_TEXT_LENGTH),
     tags,
-    scope: item.scope === "global" ? "global" : "project",
+    scope: item.scope === "global" ? "global" : item.scope === "workspace" ? "workspace" : "project",
     source: typeof item.source === "string" ? item.source.slice(0, 2000) : null,
     // Only a real boolean pins. A truthy object would let an imported payload
     // pin itself without saying so.
     pinned: item.pinned === true,
     project: typeof item.project === "string" ? item.project : null,
+    workspace: typeof item.workspace === "string" && item.workspace.trim() ? item.workspace.trim() : null,
     createdAt: cleanTimestamp(item.createdAt),
     updatedAt: cleanTimestamp(item.updatedAt),
   };
@@ -1711,7 +1712,9 @@ function asArray(value) {
   return String(value).split(",").map((item) => item.trim()).filter(Boolean);
 }
 
-function normalizeScope() {
+function normalizeScope(value) {
+  const scope = String(value ?? "project").trim().toLowerCase();
+  if (scope === "global" || scope === "project" || scope === "workspace") return scope;
   return "project";
 }
 
@@ -1917,6 +1920,11 @@ function projectDirectoryMissing(project) {
 // as project keys, we also accept matches when the directory realpath aligns.
 function visibleToProject(memory, key, dir = null) {
   if (memory.scope === "global") return false;
+  if (memory.scope === "workspace") {
+    const owner = String(memory.workspace || "");
+    const current = dir ? String(dir) : "";
+    return Boolean(owner) && owner === current;
+  }
   if (memory.project === key) return true;
   const d = dir;
   if (d) {
@@ -3413,7 +3421,7 @@ let startupWarning = "";
 
   // Single write path, shared by memory_remember and listen_analyze's
   // permanent:true, so both get identical dedupe, capping and disk semantics.
-  const saveMemory = async ({ text, tags, source, pinned, dedupe }, context) =>
+  const saveMemory = async ({ text, tags, source, pinned, dedupe, scope, workspace }, context) =>
     withStoreGuard(async () => {
       await ensureLoaded(file, autoPassword);
       const vault = getVault(file);
@@ -3455,10 +3463,11 @@ let startupWarning = "";
           id: randomUUID(),
           text: trimmed,
           tags: tagList,
-          scope: "project",
+          scope: scope || "project",
           source: source ?? null,
           pinned: Boolean(pinned),
           project: key,
+          workspace: scope === "workspace" ? String(workspace ?? context?.worktree ?? context?.directory ?? "") || null : null,
           createdAt: timestamp,
           updatedAt: timestamp,
         });
@@ -3492,13 +3501,14 @@ let startupWarning = "";
     tool: {
       memory_remember: tool({
         description:
-          "Explicitly save a durable OpenMind preference or project fact. Only project-scoped memories are stored; they belong to the worktree they are saved in. Never use this for conversational/session details; sessions are not saved by OpenMind. Identical or near-identical memories are updated instead of duplicated unless dedupe is false.",
+          "Explicitly save a durable OpenMind preference or project fact. Memories may be stored with scope project (default), global, or workspace; project-scoped memories belong to the worktree they are saved in, workspace-scoped ones to the workspace they were saved under. Never use this for conversational/session details; sessions are not saved by OpenMind. Identical or near-identical memories are updated instead of duplicated unless dedupe is false.",
         args: {
           text: tool.schema.string().min(1).max(MAX_TEXT_LENGTH).describe("The fact, preference, decision, or instruction to remember."),
           tags: tool.schema.array(tool.schema.string()).optional().describe("Optional tags for later recall. Max 50 tags, each truncated to 64 characters."),
           source: tool.schema.string().optional().describe("Optional source or reason for this memory."),
           pinned: tool.schema.boolean().optional().describe("Pinned memories are shown first during recall and auto injection."),
           dedupe: tool.schema.boolean().optional().describe("Set false to force a new memory even when the text closely matches an existing one."),
+          scope: tool.schema.enum(["project", "global", "workspace"]).optional().describe("Storage scope: project (default), global, or workspace."),
         },
         async execute(args, context) {
           const scope = normalizeScope(args.scope);
@@ -3510,13 +3520,15 @@ let startupWarning = "";
                 source: args.source?.trim() || null,
                 pinned: args.pinned,
                 dedupe: args.dedupe,
+                scope,
+                workspace: scope === "workspace" ? context?.worktree ?? context?.directory ?? null : undefined,
               },
               context,
             );
             if (outcome.error) return outcome.error;
             const scopeNote =
-              args.scope !== undefined && String(args.scope) !== "project"
-                ? "\nNote: only project scope exists in OpenMind; this was stored as a project memory."
+              args.scope !== undefined && String(args.scope) !== "project" && String(args.scope) !== "global" && String(args.scope) !== "workspace"
+                ? "\nNote: unknown scope; the memory was stored as a project memory."
                 : "";
             return {
               title: outcome.updated ? "Memory updated" : "Memory saved",
@@ -4400,7 +4412,7 @@ async execute(args, context) {
         args: {},
         async execute() {
           return [
-            "OpenMind v7.3.0 — Quick help",
+            "OpenMind v7.4.0 — Quick help",
             "",
             "Tools:",
             "  memory_remember {text,tags,source,pinned,dedupe}  - save a project fact",
