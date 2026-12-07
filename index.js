@@ -2679,13 +2679,17 @@ function formatBytes(count) {
 // v7.3: per-project breakdown of the visible memories, so memory_stats can
 // answer "how many memories belong to each project here" without another pass.
 function projectBreakdown(entries) {
-  const counts = new Map();
+  const groups = new Map();
   for (const memory of entries) {
     const project = String(memory.project || "(unscoped)");
-    counts.set(project, (counts.get(project) || 0) + 1);
+    const group = groups.get(project) ?? { project, count: 0, bytes: 0 };
+    group.count += 1;
+    group.bytes += typeof memory.text === "string" ? memory.text.length : 0;
+    groups.set(project, group);
   }
-  return [...counts.entries()]
-    .map(([project, count]) => ({ project, count }))
+  // Sorted by count desc so the biggest project leads; ties broken by name.
+  return [...groups.values()]
+    .map((group) => ({ project: group.project, count: group.count, bytes: group.bytes }))
     .sort((a, b) => b.count - a.count || String(a.project).localeCompare(String(b.project)));
 }
 
@@ -2752,6 +2756,8 @@ function formatStats(stats, key) {
   ];
   if (stats.projects?.length) {
     lines.push(`  projects (visible): ${stats.projects.map((item) => `${item.project}=${item.count}`).join(", ")}`);
+    const projectsBytes = stats.projects.reduce((sum, item) => sum + (Number(item.bytes) || 0), 0);
+    if (projectsBytes > 0) lines.push(`  projects bytes (visible): ${formatBytes(projectsBytes)}`);
   }
   if (stats.orphaned || stats.foreignLive || stats.legacyGlobal) {
     lines.push(
@@ -3654,7 +3660,7 @@ let startupWarning = "";
 
       memory_stats: tool({
         description:
-          "Report the health and shape of the OpenMind store: path, encryption state, size, entry counts (total, visible here, pinned, stranded), oldest/newest visible memory, a per-project breakdown of the visible memories, and a tag histogram. Use before a large recall or when memories seem missing - it distinguishes an empty store from a locked one from records stranded under another project path.",
+          "Report the health and shape of the OpenMind store: path, encryption state, size, entry counts (total, visible here, pinned, stranded), oldest/newest visible memory, a per-project breakdown of the visible memories (counts and bytes), and a tag histogram. Use before a large recall or when memories seem missing - it distinguishes an empty store from a locked one from records stranded under another project path.",
         args: {
           tags: tool.schema.boolean().optional().describe("Include the tag histogram (default true)."),
         },
@@ -4412,7 +4418,7 @@ async execute(args, context) {
         args: {},
         async execute() {
           return [
-            "OpenMind v7.4.0 — Quick help",
+            "OpenMind v7.5.0 — Quick help",
             "",
             "Tools:",
             "  memory_remember {text,tags,source,pinned,dedupe}  - save a project fact",
