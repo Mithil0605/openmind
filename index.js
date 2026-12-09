@@ -188,6 +188,18 @@ function contentDigest(text) {
   return createHash("sha256").update(String(text || "").trim()).digest("hex");
 }
 
+function evictListenCache(max = LISTEN_CACHE_MAX) {
+  // v7.5.2: bounded listen cache — evict the oldest entry when the bound is
+  // reached instead of clearing the whole cache, so a long session cycling
+  // through many URLs keeps its most recent analyses rather than starting from
+  // an empty cache on every overflow.
+  while (listenPageCache.size >= max) {
+    const oldestKey = listenPageCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    listenPageCache.delete(oldestKey);
+  }
+}
+
 function ipv4ToInt(ip) {
   const parts = String(ip).split(".");
   if (parts.length !== 4) return null;
@@ -4418,7 +4430,7 @@ async execute(args, context) {
         args: {},
         async execute() {
           return [
-            "OpenMind v7.5.0 — Quick help",
+            "OpenMind v7.5.2 — Quick help",
             "",
             "Tools:",
             "  memory_remember {text,tags,source,pinned,dedupe}  - save a project fact",
@@ -4668,8 +4680,9 @@ async execute(args, context) {
             savedId,
             htmlSize: html.length,
           };
-          // v7.0: cache the successful analysis (bounded, cleared on overflow).
-          if (listenPageCache.size >= LISTEN_CACHE_MAX) listenPageCache.clear();
+          // v7.0: cache the successful analysis (bounded; v7.5.2 evicts the oldest
+          // entry on overflow instead of clearing the whole cache).
+          evictListenCache(LISTEN_CACHE_MAX);
           listenPageCache.set(listenCacheKey(parsedUrl.href), entry);
 
           return {
@@ -4917,6 +4930,8 @@ export {
   listenPageCache,
   listenCacheKey,
   LISTEN_CACHE_MAX,
+  // v7.5.2 listen_analyze cache eviction seam (tests drive eviction directly).
+  evictListenCache,
   // v7.2 listen_analyze content-digest seam (tests drive the digest).
   contentDigest,
 };
