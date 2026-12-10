@@ -9,7 +9,7 @@ the current tree, i.e. none of these are caught by the existing suite.
 
 
 
-## Status (as of 7.5.2)
+## Status (as of 7.5.3)
 
 **Shipped in 6.0.0 — P0 #1, #2, #3, #4, #5 and #20.** All five correctness bugs are
 fixed and each one is pinned by a regression test, so a reintroduction is caught before release.
@@ -191,6 +191,12 @@ completing the P1 #8 stats tail (entry count, bytes, project breakdown, oldest/n
 oldest bounded-cache entry on overflow instead of clearing the whole cache, so a
 long-running session keeps its most recent analyses rather than starting from an
 empty cache on every overflow (P3 #19 follow-up).
+
+**Shipped in 7.5.3 — task/challenge isolation.** Every injected memory block now
+carries a scope guardrail (bind an entry to the task it was saved for, ask which
+files belong to which task when unclear, never reuse a hint across tasks), and
+`memory_recall` / `memory_list` warn when results mix project- and workspace-scoped
+entries, which may belong to different tasks.
 
 ---
 
@@ -485,5 +491,6 @@ each historical fixture and asserts the v6 result.
 | **v7.4 (workspace scope)** — shipped | memory_remember honours scope: workspace binding | Completes P1 scope handling: project/global/workspace with workspace-scoped visibility. |
 | **v7.5 (per-project bytes)** — shipped | memory_stats per-project byte breakdown | Adds `projects bytes (visible)` grouping to the stats output and metadata. |
 | **v7.5.2 (listen eviction)** — shipped | listen_analyze bounded cache evicts oldest | Replaces full-cache clear with oldest-entry eviction on overflow; regression-tested via the cache seams. |
+| **v7.5.3 (task isolation)** — shipped | injection scope guardrail + mixed-scope recall note | Reduces cross-task/challenge bleed: the agent is told to ask which files belong to which task and not to reuse hints across tasks. |
 | **v6.3.3 (session identity)** — shipped | `useSessionProject` plugin option: session-scoped project key | Closes the last open project-identity gap: the instance project no longer silently wins over a deliberately moved session. |
 | **v6.4 (security + reach)** | P2 #14 Argon2id re-key, P2 #15 npm publish, #13 semantic recall | Argon2id is a cheap, high-value hardening; publishing makes the fixes usable by others. |
