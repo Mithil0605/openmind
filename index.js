@@ -1532,6 +1532,9 @@ function sanitizeEntry(item) {
     pinned: item.pinned === true,
     project: typeof item.project === "string" ? item.project : null,
     workspace: typeof item.workspace === "string" && item.workspace.trim() ? item.workspace.trim() : null,
+    // v7.5.4: optional task/challenge label. Inline-clean and capped like a tag,
+    // because it is rendered back to the model in recall and injection output.
+    task: typeof item.task === "string" && item.task.trim() ? cleanInline(item.task, 64) : null,
     createdAt: cleanTimestamp(item.createdAt),
     updatedAt: cleanTimestamp(item.updatedAt),
   };
@@ -2465,10 +2468,16 @@ function reciprocalRankFusion(rankings, limit = 50, k = 60) {
 async function filterMemories(memories, key, args = {}, index = null, dir = null) {
   const tags = asArray(args.tags);
   const rawQuery = String(args.query || "").trim();
+  const taskFilter = String(args.task || "").trim().toLowerCase();
   const limit = Math.max(1, Math.min(Number(args.limit || 10), 50));
   const window = resolveTimeWindow(args);
   if (window.error) return { error: window.error };
-  const candidates = memories.filter((memory) => visibleToProject(memory, key, dir) && inTimeWindow(memory, window));
+  const candidates = memories.filter(
+    (memory) =>
+      visibleToProject(memory, key, dir) &&
+      inTimeWindow(memory, window) &&
+      (!taskFilter || String(memory.task || "").toLowerCase() === taskFilter),
+  );
 
   // Query terms stay verbatim here: bm25Documents folds each one against the
   // index itself, so stemming is applied consistently on both sides.
@@ -2620,7 +2629,8 @@ function formatMemory(memory) {
   const tags = memory.tags?.length ? ` [${memory.tags.join(", ")}]` : "";
   const pin = memory.pinned ? " pinned" : "";
   const scope = scopeLabel(memory);
-  return `- ${shortId(memory.id)}${tags}${pin} (${scope}, ${memory.updatedAt})\n  ${memory.text}`;
+  const task = memory.task ? `, task:${memory.task}` : "";
+  return `- ${shortId(memory.id)}${tags}${pin} (${scope}${task}, ${memory.updatedAt})\n  ${memory.text}`;
 }
 
 function formatMemorySummary(memory) {
@@ -2628,7 +2638,8 @@ function formatMemorySummary(memory) {
   const excerpt = flat.length > 120 ? `${flat.slice(0, 119)}…` : flat;
   const tags = memory.tags?.length ? ` [${memory.tags.join(", ")}]` : "";
   const scope = scopeLabel(memory);
-  return `- ${shortId(memory.id)}${tags} (${scope}, ${memory.updatedAt})\n  ${excerpt}`;
+  const task = memory.task ? `, task:${memory.task}` : "";
+  return `- ${shortId(memory.id)}${tags} (${scope}${task}, ${memory.updatedAt})\n  ${excerpt}`;
 }
 
 // v7.5.3: task/challenge isolation at recall time. When a single result set
@@ -2981,10 +2992,13 @@ function budgetMemories(memories, { limit, maxChars, itemMaxChars }) {
     // truthy, so the fallback branch that escaped tags was unreachable, and a tag
     // could close the injection fence just as effectively as the memory text.
     const tags = memory.tags?.length ? ` [${quoteMemory(memory.tags.join(", "))}]` : "";
-    const cost = text.length + tags.length + 2;
+    // v7.5.4: an explicit task/challenge label travels with the entry, so the
+    // model can see which task a memory was saved for instead of guessing.
+    const task = memory.task ? ` (task: ${quoteMemory(memory.task)})` : "";
+    const cost = text.length + tags.length + task.length + 2;
     if (used + cost > maxChars) continue;
     used += cost;
-    chosen.push({ ...memory, text, _injectTags: tags });
+    chosen.push({ ...memory, text, _injectTags: tags, _injectTask: task });
   }
   // `dropped` is derived rather than counted in two places: a `break` on the
   // limit and a `continue` on the budget both reduce the same total, and the
@@ -3093,7 +3107,7 @@ function memoryBlock(memories) {
     // _injectTags is built already-escaped in budgetMemories. The fallback below is
     // only reached for callers that did not go through the budget, so it escapes
     // on both paths.
-    ...memories.map((memory) => `- ${quoteMemory(memory.text)}${memory._injectTags ?? (memory.tags?.length ? ` [${quoteMemory(memory.tags.join(", "))}]` : "")}`),
+    ...memories.map((memory) => `- ${quoteMemory(memory.text)}${memory._injectTags ?? (memory.tags?.length ? ` [${quoteMemory(memory.tags.join(", "))}]` : "")}${memory._injectTask ?? (memory.task ? ` (task: ${quoteMemory(memory.task)})` : "")}`),
     "</openmind-memories>",
   ].join("\n");
 }
@@ -3459,7 +3473,7 @@ let startupWarning = "";
 
   // Single write path, shared by memory_remember and listen_analyze's
   // permanent:true, so both get identical dedupe, capping and disk semantics.
-  const saveMemory = async ({ text, tags, source, pinned, dedupe, scope, workspace }, context) =>
+  const saveMemory = async ({ text, tags, source, pinned, dedupe, scope, workspace, task }, context) =>
     withStoreGuard(async () => {
       await ensureLoaded(file, autoPassword);
       const vault = getVault(file);
@@ -3485,6 +3499,7 @@ let startupWarning = "";
             tags: [...new Set([...(existing.tags || []), ...tagList])],
             source: source ?? existing.source,
             pinned: pinned !== undefined ? Boolean(pinned) : existing.pinned,
+            task: task ?? existing.task,
             updatedAt: timestamp,
           });
           if (!merged) return { error: "OpenMind: refusing to save an empty memory." };
@@ -3506,6 +3521,7 @@ let startupWarning = "";
           pinned: Boolean(pinned),
           project: key,
           workspace: scope === "workspace" ? String(workspace ?? context?.worktree ?? context?.directory ?? "") || null : null,
+          task: task ?? null,
           createdAt: timestamp,
           updatedAt: timestamp,
         });
@@ -3539,7 +3555,7 @@ let startupWarning = "";
     tool: {
       memory_remember: tool({
         description:
-          "Explicitly save a durable OpenMind preference or project fact. Memories may be stored with scope project (default), global, or workspace; project-scoped memories belong to the worktree they are saved in, workspace-scoped ones to the workspace they were saved under. Never use this for conversational/session details; sessions are not saved by OpenMind. Identical or near-identical memories are updated instead of duplicated unless dedupe is false.",
+          "Explicitly save a durable OpenMind preference or project fact. Memories may be stored with scope project (default), global, or workspace; project-scoped memories belong to the worktree they are saved in, workspace-scoped ones to the workspace they were saved under. Attach a task/challenge label to keep the fact bound to the task it was saved for. Never use this for conversational/session details; sessions are not saved by OpenMind. Identical or near-identical memories are updated instead of duplicated unless dedupe is false.",
         args: {
           text: tool.schema.string().min(1).max(MAX_TEXT_LENGTH).describe("The fact, preference, decision, or instruction to remember."),
           tags: tool.schema.array(tool.schema.string()).optional().describe("Optional tags for later recall. Max 50 tags, each truncated to 64 characters."),
@@ -3547,6 +3563,7 @@ let startupWarning = "";
           pinned: tool.schema.boolean().optional().describe("Pinned memories are shown first during recall and auto injection."),
           dedupe: tool.schema.boolean().optional().describe("Set false to force a new memory even when the text closely matches an existing one."),
           scope: tool.schema.enum(["project", "global", "workspace"]).optional().describe("Storage scope: project (default), global, or workspace."),
+          task: tool.schema.string().optional().describe("Optional task/challenge label (max 64 chars). Shown in recall and injection, and filterable with memory_recall {task}."),
         },
         async execute(args, context) {
           const scope = normalizeScope(args.scope);
@@ -3560,6 +3577,7 @@ let startupWarning = "";
                 dedupe: args.dedupe,
                 scope,
                 workspace: scope === "workspace" ? context?.worktree ?? context?.directory ?? null : undefined,
+                task: args.task,
               },
               context,
             );
@@ -3641,6 +3659,7 @@ let startupWarning = "";
         args: {
           query: tool.schema.string().optional().describe("Search text. Use -token to negate a term."),
           tags: tool.schema.array(tool.schema.string()).optional().describe("Hard filter: return only memories carrying one of these tags."),
+          task: tool.schema.string().optional().describe("Hard filter: return only memories carrying this task/challenge label."),
           limit: tool.schema.number().int().min(1).max(50).optional().describe("Maximum memories to return."),
           mode: tool.schema.string().optional().describe("Ranking mode: keyword (BM25 lexical, default), semantic (embedding-based), or hybrid (BM25 + embedding fused via reciprocal rank fusion)."),
           last: tool.schema.string().optional().describe("Only memories updated within this window, e.g. 30m, 12h, 7d, 2w, 1y."),
@@ -4450,11 +4469,11 @@ async execute(args, context) {
         args: {},
         async execute() {
           return [
-            "OpenMind v7.5.3 — Quick help",
+            "OpenMind v7.5.4 — Quick help",
             "",
             "Tools:",
-            "  memory_remember {text,tags,source,pinned,dedupe}  - save a project fact",
-            "  memory_recall {query,tags,limit,last,after,before} - search (use -term to exclude)",
+            "  memory_remember {text,tags,source,pinned,dedupe,scope,task}  - save a project fact",
+            "  memory_recall {query,tags,task,limit,last,after,before} - search (use -term to exclude)",
             "  memory_list {limit,last,after,before}              - recent visible memories",
             "  memory_update {id,text,tags,source,pinned}        - edit by id (short or full)",
             "  memory_forget {ids:[]}                            - delete by id",
@@ -4487,6 +4506,7 @@ async execute(args, context) {
             "  - Set useSessionProject to true to key memory to the session's project instead of the instance project.",
             "  - Use memory_upload to turn an uploaded file (image/PDF/text) into a memory.",
             "  - Task isolation: memories can belong to different tasks/challenges; bind each to its task and ask which files belong to which task when unsure.",
+            "  - Label a memory with task:<name> (memory_remember task) and filter with memory_recall {task}.",
           ].join("\n");
         },
       }),
