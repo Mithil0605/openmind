@@ -2726,6 +2726,19 @@ function projectBreakdown(entries) {
     .sort((a, b) => b.count - a.count || String(a.project).localeCompare(String(b.project)));
 }
 
+// v7.5.5: per-task breakdown of the visible memories, so the store's task
+// distribution (and the untagged remainder) is visible without a second pass.
+function taskBreakdown(entries) {
+  const counts = new Map();
+  for (const memory of entries) {
+    const task = memory.task ? String(memory.task) : "(untagged)";
+    counts.set(task, (counts.get(task) || 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([task, count]) => ({ task, count }))
+    .sort((a, b) => b.count - a.count || String(a.task).localeCompare(String(b.task)));
+}
+
 function buildStats(vault, key, file, bytes, ctxDir = null) {
   const dir = ctxDir;
   const visible = vault.entries.filter((memory) => visibleToProject(memory, key, dir));
@@ -2766,6 +2779,7 @@ function buildStats(vault, key, file, bytes, ctxDir = null) {
     kdfUpgradePending: Boolean(vault.params) && needsKdfUpgrade(vault.params),
     maxMemories: maxMemoriesFromEnv(),
     projects: projectBreakdown(visible),
+    tasks: taskBreakdown(visible),
     // Index health: -1 means "not built yet in this process" (it is built
     // lazily by the first recall), otherwise the number of indexed documents.
     indexDocs: vault.index ? vault.index.docs.size : -1,
@@ -2791,6 +2805,17 @@ function formatStats(stats, key) {
     lines.push(`  projects (visible): ${stats.projects.map((item) => `${item.project}=${item.count}`).join(", ")}`);
     const projectsBytes = stats.projects.reduce((sum, item) => sum + (Number(item.bytes) || 0), 0);
     if (projectsBytes > 0) lines.push(`  projects bytes (visible): ${formatBytes(projectsBytes)}`);
+  }
+  // Only surface tasks when at least one memory carries a label; otherwise the
+  // line would say "(untagged)=N" on every stats call and add nothing.
+  const labeledTasks = (stats.tasks || []).filter((item) => item.task !== "(untagged)");
+  if (labeledTasks.length) {
+    const untagged = (stats.tasks || []).find((item) => item.task === "(untagged)");
+    lines.push(
+      `  tasks (visible): ${labeledTasks.map((item) => `${item.task}=${item.count}`).join(", ")}${
+        untagged ? `, (untagged)=${untagged.count}` : ""
+      }`,
+    );
   }
   if (stats.orphaned || stats.foreignLive || stats.legacyGlobal) {
     lines.push(
@@ -3596,13 +3621,14 @@ let startupWarning = "";
       }),
 
       memory_update: tool({
-        description: "Update an existing saved OpenMind memory by id. Text, tags, source, and pinned can be changed; the store is rewritten atomically.",
+        description: "Update an existing saved OpenMind memory by id. Text, tags, source, pinned, and task can be changed; the store is rewritten atomically.",
         args: {
           id: tool.schema.string().min(1).describe("The memory id to update."),
           text: tool.schema.string().min(1).max(MAX_TEXT_LENGTH).optional().describe("New memory text."),
           tags: tool.schema.array(tool.schema.string()).optional().describe("Replace the memory's tags."),
           source: tool.schema.string().optional().describe("Replace the memory's source."),
           pinned: tool.schema.boolean().optional().describe("Set or clear the pinned flag."),
+          task: tool.schema.string().optional().describe("Replace the memory's task/challenge label (empty string clears it)."),
         },
         async execute(args, context) {
           return guarded(() =>
@@ -3638,6 +3664,7 @@ let startupWarning = "";
                     : memory.tags,
                 source: args.source !== undefined ? args.source?.trim() || null : memory.source,
                 pinned: args.pinned !== undefined ? Boolean(args.pinned) : memory.pinned,
+                task: args.task !== undefined ? String(args.task).trim() || null : memory.task,
                 updatedAt: now(),
               });
               if (!updated) return `Memory ${cleanInline(args.id, 128)} could not be updated: the result would be empty.`;
@@ -3685,6 +3712,7 @@ let startupWarning = "";
         description: "List recent saved OpenMind preferences visible to this project. Narrow by time with `last` (7d), `after` or `before`.",
         args: {
           limit: tool.schema.number().int().min(1).max(50).optional().describe("Maximum memories to return."),
+          task: tool.schema.string().optional().describe("Hard filter: return only memories carrying this task/challenge label."),
           last: tool.schema.string().optional().describe("Only memories updated within this window, e.g. 30m, 12h, 7d, 2w, 1y."),
           after: tool.schema.string().optional().describe("Only memories updated at or after this time: ISO date (2026-10-01) or epoch."),
           before: tool.schema.string().optional().describe("Only memories updated at or before this time: ISO date (2026-10-01) or epoch."),
@@ -3699,8 +3727,14 @@ let startupWarning = "";
               const window = resolveTimeWindow(args);
               if (window.error) return window.error;
               const limit = Math.max(1, Math.min(Number(args.limit || 20), 50));
+              const taskFilter = String(args.task || "").trim().toLowerCase();
               const memories = vault.entries
-                .filter((memory) => visibleToProject(memory, projectKey(context), context?.worktree || context?.directory) && inTimeWindow(memory, window))
+                .filter(
+                  (memory) =>
+                    visibleToProject(memory, projectKey(context), context?.worktree || context?.directory) &&
+                    inTimeWindow(memory, window) &&
+                    (!taskFilter || String(memory.task || "").toLowerCase() === taskFilter),
+                )
                 .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt))
                 .slice(0, limit);
               return memories.length ? memories.map(formatMemory).join("\n") + recallScopeNote(memories) : "No memories saved yet.";
@@ -3711,7 +3745,7 @@ let startupWarning = "";
 
       memory_stats: tool({
         description:
-          "Report the health and shape of the OpenMind store: path, encryption state, size, entry counts (total, visible here, pinned, stranded), oldest/newest visible memory, a per-project breakdown of the visible memories (counts and bytes), and a tag histogram. Use before a large recall or when memories seem missing - it distinguishes an empty store from a locked one from records stranded under another project path.",
+          "Report the health and shape of the OpenMind store: path, encryption state, size, entry counts (total, visible here, pinned, stranded), oldest/newest visible memory, a per-project breakdown of the visible memories (counts and bytes), a per-task breakdown when task labels exist, and a tag histogram. Use before a large recall or when memories seem missing - it distinguishes an empty store from a locked one from records stranded under another project path.",
         args: {
           tags: tool.schema.boolean().optional().describe("Include the tag histogram (default true)."),
         },
@@ -3752,6 +3786,7 @@ let startupWarning = "";
                   kdfUpgradePending: stats.kdfUpgradePending,
                   maxMemories: stats.maxMemories,
                   projects: stats.projects,
+                  tasks: stats.tasks,
                   indexDocs: stats.indexDocs,
                   indexTerms: stats.indexTerms,
                   indexLimited: stats.indexLimited,
@@ -4469,13 +4504,13 @@ async execute(args, context) {
         args: {},
         async execute() {
           return [
-            "OpenMind v7.5.4 — Quick help",
+            "OpenMind v7.5.5 — Quick help",
             "",
             "Tools:",
             "  memory_remember {text,tags,source,pinned,dedupe,scope,task}  - save a project fact",
             "  memory_recall {query,tags,task,limit,last,after,before} - search (use -term to exclude)",
-            "  memory_list {limit,last,after,before}              - recent visible memories",
-            "  memory_update {id,text,tags,source,pinned}        - edit by id (short or full)",
+            "  memory_list {limit,task,last,after,before}         - recent visible memories",
+            "  memory_update {id,text,tags,source,pinned,task}   - edit by id (short or full)",
             "  memory_forget {ids:[]}                            - delete by id",
             "  memory_prune {ids/tags/query,confirm}             - bulk delete (preview first)",
             "  memory_delete_store {confirm:true}                - delete everything + file",

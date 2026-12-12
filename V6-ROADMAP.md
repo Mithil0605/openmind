@@ -9,7 +9,7 @@ the current tree, i.e. none of these are caught by the existing suite.
 
 
 
-## Status (as of 7.5.4)
+## Status (as of 7.5.5)
 
 **Shipped in 6.0.0 — P0 #1, #2, #3, #4, #5 and #20.** All five correctness bugs are
 fixed and each one is pinned by a regression test, so a reintroduction is caught before release.
@@ -202,6 +202,10 @@ entries, which may belong to different tasks.
 `task` label (max 64 chars), stored on the entry and shown in recall, list and
 injection output (`task:<name>`); `memory_recall {task}` filters to one task. This
 turns the v7.5.3 isolation guidance into a durable, filterable field.
+
+**Shipped in 7.5.5 — task label lifecycle.** `memory_update {task}` can fix or clear
+a label (empty string clears), `memory_list {task}` filters by label, and
+`memory_stats` reports a per-task breakdown including the untagged remainder.
 
 ---
 
@@ -498,5 +502,6 @@ each historical fixture and asserts the v6 result.
 | **v7.5.2 (listen eviction)** — shipped | listen_analyze bounded cache evicts oldest | Replaces full-cache clear with oldest-entry eviction on overflow; regression-tested via the cache seams. |
 | **v7.5.3 (task isolation)** — shipped | injection scope guardrail + mixed-scope recall note | Reduces cross-task/challenge bleed: the agent is told to ask which files belong to which task and not to reuse hints across tasks. |
 | **v7.5.4 (task labels)** — shipped | memory_remember task label + memory_recall task filter | Durable per-challenge label rendered in recall/list/injection, filterable at recall time. |
+| **v7.5.5 (task lifecycle)** — shipped | memory_update task, memory_list task filter, stats task breakdown | Closes the label lifecycle: fix/clear a label, list by task, and see the task distribution. |
 | **v6.3.3 (session identity)** — shipped | `useSessionProject` plugin option: session-scoped project key | Closes the last open project-identity gap: the instance project no longer silently wins over a deliberately moved session. |
 | **v6.4 (security + reach)** | P2 #14 Argon2id re-key, P2 #15 npm publish, #13 semantic recall | Argon2id is a cheap, high-value hardening; publishing makes the fixes usable by others. |
