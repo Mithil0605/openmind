@@ -4082,19 +4082,21 @@ async execute(args, context) {
 
       memory_prune: tool({
         description:
-          "Permanently delete saved memories the user no longer wants or needs. Match by IDs, exact text search, or tags. A deletion preview is returned unless confirm is true.",
+          "Permanently delete saved memories the user no longer wants or needs. Match by IDs, exact text search, tags, or task/challenge label. A deletion preview is returned unless confirm is true.",
         args: {
           ids: tool.schema.array(tool.schema.string()).optional().describe("Memory IDs to delete."),
           query: tool.schema.string().optional().describe("Case-insensitive text to match."),
           tags: tool.schema.array(tool.schema.string()).optional().describe("Delete memories having any of these tags."),
+          task: tool.schema.string().optional().describe("Delete memories carrying this task/challenge label (exact, case-insensitive)."),
           confirm: tool.schema.boolean().optional().describe("Set true only after the user has approved the matching deletion."),
         },
         async execute(args, context) {
           const ids = new Set(asArray(args.ids).map((v) => String(v || "")).filter(Boolean));
           const query = String(args.query || "").trim().toLowerCase();
           const tags = asArray(args.tags).map((tag) => tag.toLowerCase());
-          if (ids.size === 0 && !query && tags.length === 0)
-            return "Choose at least one id, query, or tag before deleting memories.";
+          const task = String(args.task || "").trim().toLowerCase();
+          if (ids.size === 0 && !query && tags.length === 0 && !task)
+            return "Choose at least one id, query, tag, or task before deleting memories.";
           return guarded(() =>
             withStoreGuard(async () => {
               await ensureLoaded(file, autoPassword);
@@ -4109,6 +4111,7 @@ async execute(args, context) {
                 if (!visibleToProject(memory, projectKey(context), context?.worktree || context?.directory)) return false;
                 if (ids.has(memory.id)) return true;
                 if (query && [memory.text, memory.source, ...(memory.tags || [])].filter(Boolean).join(" ").toLowerCase().includes(query)) return true;
+                if (task && String(memory.task || "").toLowerCase() === task) return true;
                 return tags.some((tag) => (memory.tags || []).some((memoryTag) => memoryTag.toLowerCase() === tag));
               });
             if (matches.length === 0) return "No visible memories match that deletion request.";
@@ -4295,9 +4298,10 @@ async execute(args, context) {
       }),
 
       memory_export: tool({
-        description: "Show the memory store location and export stored memories as JSON. Output is bounded (default 200 entries / 32000 chars, overridable with maxEntries/maxChars) so a large store cannot exhaust the model's context; truncated exports report truncated and total.",
+        description: "Show the memory store location and export stored memories as JSON. Optionally narrow the export to one task/challenge label. Output is bounded (default 200 entries / 32000 chars, overridable with maxEntries/maxChars) so a large store cannot exhaust the model's context; truncated exports report truncated and total.",
         args: {
           scope: tool.schema.enum(["visible", "all"]).optional().describe("visible is default (current worktree only); all is a full-store view that crosses project boundaries - it includes every project's memories and the legacy global-scope entries that no project can see."),
+          task: tool.schema.string().optional().describe("Only export memories carrying this task/challenge label (exact, case-insensitive)."),
           maxEntries: tool.schema.number().int().min(1).max(1000).optional().describe("Maximum number of memories included in the export (default 200, hard cap 1000). The export is truncated when the store holds more."),
           maxChars: tool.schema.number().int().min(1000).max(2000000).optional().describe("Maximum serialized character length of the export JSON (default 32000, hard cap 2000000)."),
         },
@@ -4312,10 +4316,16 @@ async execute(args, context) {
               // to every project, so dropping them here would make them
               // unreachable and unrecoverable. They are counted separately so
               // the caller can tell them apart.
-              const exported =
+              const scoped =
                 args.scope === "all"
                   ? vault.entries
                   : vault.entries.filter((memory) => visibleToProject(memory, projectKey(context), context?.worktree || context?.directory));
+              // v7.5.6: optional task filter, applied after the visibility scope,
+              // so `scope: "all", task: "x"` archives that task across projects.
+              const taskFilter = String(args.task || "").trim().toLowerCase();
+              const exported = taskFilter
+                ? scoped.filter((memory) => String(memory.task || "").toLowerCase() === taskFilter)
+                : scoped;
               const crossProject = args.scope === "all";
               // Export is bounded so a large store cannot exhaust the model's
               // context: maxEntries (default 200, hard cap 1000) and maxChars
@@ -4333,6 +4343,7 @@ async execute(args, context) {
                     file,
                     encrypted: vault.encrypted,
                     scope: crossProject ? "all" : "visible",
+                    ...(taskFilter ? { task: taskFilter } : {}),
                     ...(crossProject
                       ? {
                           warning:
@@ -4357,7 +4368,7 @@ async execute(args, context) {
               return {
                 title: "Memory export",
                 output,
-                metadata: { file, count: selected.length, legacyGlobal: legacyGlobalOf(selected), truncated, total: exported.length },
+                metadata: { file, count: selected.length, legacyGlobal: legacyGlobalOf(selected), truncated, total: exported.length, ...(taskFilter ? { task: taskFilter } : {}) },
               };
             }),
           );
@@ -4504,7 +4515,7 @@ async execute(args, context) {
         args: {},
         async execute() {
           return [
-            "OpenMind v7.5.5 — Quick help",
+            "OpenMind v7.5.6 — Quick help",
             "",
             "Tools:",
             "  memory_remember {text,tags,source,pinned,dedupe,scope,task}  - save a project fact",
@@ -4512,9 +4523,9 @@ async execute(args, context) {
             "  memory_list {limit,task,last,after,before}         - recent visible memories",
             "  memory_update {id,text,tags,source,pinned,task}   - edit by id (short or full)",
             "  memory_forget {ids:[]}                            - delete by id",
-            "  memory_prune {ids/tags/query,confirm}             - bulk delete (preview first)",
+            "  memory_prune {ids,tags,query,task,confirm}        - bulk delete (preview first)",
             "  memory_delete_store {confirm:true}                - delete everything + file",
-            "  memory_export {scope,maxEntries,maxChars}       - backup as JSON (capped: 200 entries / 32k chars)",
+            "  memory_export {scope,task,maxEntries,maxChars}  - backup as JSON (capped: 200 entries / 32k chars)",
             "  memory_import {data|file,confirm,onConflict,reassignToCurrent}",
             "  memory_stats                                      - health, format, index, suggestions",
             "  memory_tags                                       - tag vocabulary",
@@ -4541,7 +4552,8 @@ async execute(args, context) {
             "  - Set useSessionProject to true to key memory to the session's project instead of the instance project.",
             "  - Use memory_upload to turn an uploaded file (image/PDF/text) into a memory.",
             "  - Task isolation: memories can belong to different tasks/challenges; bind each to its task and ask which files belong to which task when unsure.",
-            "  - Label a memory with task:<name> (memory_remember task) and filter with memory_recall {task}.",
+            "  - Label a memory with task:<name> (memory_remember task) and filter with memory_recall/memory_list {task}.",
+            "  - Finished a task? Archive it with memory_export {task} and delete it with memory_prune {task,confirm:true}.",
           ].join("\n");
         },
       }),
