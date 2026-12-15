@@ -2469,6 +2469,7 @@ async function filterMemories(memories, key, args = {}, index = null, dir = null
   const tags = asArray(args.tags);
   const rawQuery = String(args.query || "").trim();
   const taskFilter = String(args.task || "").trim().toLowerCase();
+  const scopeFilter = String(args.scope || "").trim().toLowerCase();
   const limit = Math.max(1, Math.min(Number(args.limit || 10), 50));
   const window = resolveTimeWindow(args);
   if (window.error) return { error: window.error };
@@ -2476,7 +2477,8 @@ async function filterMemories(memories, key, args = {}, index = null, dir = null
     (memory) =>
       visibleToProject(memory, key, dir) &&
       inTimeWindow(memory, window) &&
-      (!taskFilter || String(memory.task || "").toLowerCase() === taskFilter),
+      (!taskFilter || String(memory.task || "").toLowerCase() === taskFilter) &&
+      (!scopeFilter || String(memory.scope || "project").toLowerCase() === scopeFilter),
   );
 
   // Query terms stay verbatim here: bm25Documents folds each one against the
@@ -3687,6 +3689,7 @@ let startupWarning = "";
           query: tool.schema.string().optional().describe("Search text. Use -token to negate a term."),
           tags: tool.schema.array(tool.schema.string()).optional().describe("Hard filter: return only memories carrying one of these tags."),
           task: tool.schema.string().optional().describe("Hard filter: return only memories carrying this task/challenge label."),
+          scope: tool.schema.enum(["project", "global", "workspace"]).optional().describe("Hard filter: return only memories stored with this scope."),
           limit: tool.schema.number().int().min(1).max(50).optional().describe("Maximum memories to return."),
           mode: tool.schema.string().optional().describe("Ranking mode: keyword (BM25 lexical, default), semantic (embedding-based), or hybrid (BM25 + embedding fused via reciprocal rank fusion)."),
           last: tool.schema.string().optional().describe("Only memories updated within this window, e.g. 30m, 12h, 7d, 2w, 1y."),
@@ -3713,6 +3716,7 @@ let startupWarning = "";
         args: {
           limit: tool.schema.number().int().min(1).max(50).optional().describe("Maximum memories to return."),
           task: tool.schema.string().optional().describe("Hard filter: return only memories carrying this task/challenge label."),
+          scope: tool.schema.enum(["project", "global", "workspace"]).optional().describe("Hard filter: return only memories stored with this scope."),
           last: tool.schema.string().optional().describe("Only memories updated within this window, e.g. 30m, 12h, 7d, 2w, 1y."),
           after: tool.schema.string().optional().describe("Only memories updated at or after this time: ISO date (2026-10-01) or epoch."),
           before: tool.schema.string().optional().describe("Only memories updated at or before this time: ISO date (2026-10-01) or epoch."),
@@ -3728,12 +3732,14 @@ let startupWarning = "";
               if (window.error) return window.error;
               const limit = Math.max(1, Math.min(Number(args.limit || 20), 50));
               const taskFilter = String(args.task || "").trim().toLowerCase();
+              const scopeFilter = String(args.scope || "").trim().toLowerCase();
               const memories = vault.entries
                 .filter(
                   (memory) =>
                     visibleToProject(memory, projectKey(context), context?.worktree || context?.directory) &&
                     inTimeWindow(memory, window) &&
-                    (!taskFilter || String(memory.task || "").toLowerCase() === taskFilter),
+                    (!taskFilter || String(memory.task || "").toLowerCase() === taskFilter) &&
+                    (!scopeFilter || String(memory.scope || "project").toLowerCase() === scopeFilter),
                 )
                 .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt))
                 .slice(0, limit);
@@ -4515,12 +4521,12 @@ async execute(args, context) {
         args: {},
         async execute() {
           return [
-            "OpenMind v7.5.6 — Quick help",
+            "OpenMind v7.5.7 — Quick help",
             "",
             "Tools:",
             "  memory_remember {text,tags,source,pinned,dedupe,scope,task}  - save a project fact",
-            "  memory_recall {query,tags,task,limit,last,after,before} - search (use -term to exclude)",
-            "  memory_list {limit,task,last,after,before}         - recent visible memories",
+            "  memory_recall {query,tags,task,scope,limit,last,after,before} - search (use -term to exclude)",
+            "  memory_list {limit,task,scope,last,after,before}   - recent visible memories",
             "  memory_update {id,text,tags,source,pinned,task}   - edit by id (short or full)",
             "  memory_forget {ids:[]}                            - delete by id",
             "  memory_prune {ids,tags,query,task,confirm}        - bulk delete (preview first)",
@@ -4552,6 +4558,7 @@ async execute(args, context) {
             "  - Set useSessionProject to true to key memory to the session's project instead of the instance project.",
             "  - Use memory_upload to turn an uploaded file (image/PDF/text) into a memory.",
             "  - Task isolation: memories can belong to different tasks/challenges; bind each to its task and ask which files belong to which task when unsure.",
+            "  - For strong per-challenge isolation, save with scope:\"workspace\" and/or a task label; filter recall/list by scope or task.",
             "  - Label a memory with task:<name> (memory_remember task) and filter with memory_recall/memory_list {task}.",
             "  - Finished a task? Archive it with memory_export {task} and delete it with memory_prune {task,confirm:true}.",
           ].join("\n");

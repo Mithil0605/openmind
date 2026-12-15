@@ -9,7 +9,7 @@ the current tree, i.e. none of these are caught by the existing suite.
 
 
 
-## Status (as of 7.5.6)
+## Status (as of 7.5.7)
 
 **Shipped in 6.0.0 — P0 #1, #2, #3, #4, #5 and #20.** All five correctness bugs are
 fixed and each one is pinned by a regression test, so a reintroduction is caught before release.
@@ -212,6 +212,12 @@ exports only one task's memories (payload records the filter; works with
 `scope: "all"` to archive a task across projects), and `memory_prune {task}`
 deletes one task's memories after the usual preview/confirm gate. Label a
 challenge, archive it, then delete it in one call.
+
+**Shipped in 7.5.7 — scope filter for recall and list.** `memory_recall {scope}`
+and `memory_list {scope}` accept `project|global|workspace`, so a session can
+narrow to workspace-scoped (per-challenge) memories without mixing in project
+facts. Visibility rules still apply: a global memory is never surfaced to a
+project-scoped reader.
 
 ---
 
@@ -510,5 +516,6 @@ each historical fixture and asserts the v6 result.
 | **v7.5.4 (task labels)** — shipped | memory_remember task label + memory_recall task filter | Durable per-challenge label rendered in recall/list/injection, filterable at recall time. |
 | **v7.5.5 (task lifecycle)** — shipped | memory_update task, memory_list task filter, stats task breakdown | Closes the label lifecycle: fix/clear a label, list by task, and see the task distribution. |
 | **v7.5.6 (task archive/cleanup)** — shipped | memory_export task filter + memory_prune task filter | Round-trip a single task: archive it to JSON, then delete it after confirmation, without touching other tasks. |
+| **v7.5.7 (scope filter)** — shipped | memory_recall/memory_list scope filter | Narrow recall/list to project/workspace/global scope for cleaner per-challenge views. |
 | **v6.3.3 (session identity)** — shipped | `useSessionProject` plugin option: session-scoped project key | Closes the last open project-identity gap: the instance project no longer silently wins over a deliberately moved session. |
 | **v6.4 (security + reach)** | P2 #14 Argon2id re-key, P2 #15 npm publish, #13 semantic recall | Argon2id is a cheap, high-value hardening; publishing makes the fixes usable by others. |
