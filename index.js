@@ -2741,6 +2741,18 @@ function taskBreakdown(entries) {
     .sort((a, b) => b.count - a.count || String(a.task).localeCompare(String(b.task)));
 }
 
+// v7.5.8: per-scope breakdown of the visible memories.
+function scopeBreakdown(entries) {
+  const counts = new Map();
+  for (const memory of entries) {
+    const scope = String(memory.scope || "project");
+    counts.set(scope, (counts.get(scope) || 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([scope, count]) => ({ scope, count }))
+    .sort((a, b) => b.count - a.count || String(a.scope).localeCompare(String(b.scope)));
+}
+
 function buildStats(vault, key, file, bytes, ctxDir = null) {
   const dir = ctxDir;
   const visible = vault.entries.filter((memory) => visibleToProject(memory, key, dir));
@@ -2782,6 +2794,7 @@ function buildStats(vault, key, file, bytes, ctxDir = null) {
     maxMemories: maxMemoriesFromEnv(),
     projects: projectBreakdown(visible),
     tasks: taskBreakdown(visible),
+    scopes: scopeBreakdown(visible),
     // Index health: -1 means "not built yet in this process" (it is built
     // lazily by the first recall), otherwise the number of indexed documents.
     indexDocs: vault.index ? vault.index.docs.size : -1,
@@ -2807,6 +2820,9 @@ function formatStats(stats, key) {
     lines.push(`  projects (visible): ${stats.projects.map((item) => `${item.project}=${item.count}`).join(", ")}`);
     const projectsBytes = stats.projects.reduce((sum, item) => sum + (Number(item.bytes) || 0), 0);
     if (projectsBytes > 0) lines.push(`  projects bytes (visible): ${formatBytes(projectsBytes)}`);
+  }
+  if (stats.scopes?.length) {
+    lines.push(`  scopes (visible): ${stats.scopes.map((item) => `${item.scope}=${item.count}`).join(", ")}`);
   }
   // Only surface tasks when at least one memory carries a label; otherwise the
   // line would say "(untagged)=N" on every stats call and add nothing.
@@ -3751,7 +3767,7 @@ let startupWarning = "";
 
       memory_stats: tool({
         description:
-          "Report the health and shape of the OpenMind store: path, encryption state, size, entry counts (total, visible here, pinned, stranded), oldest/newest visible memory, a per-project breakdown of the visible memories (counts and bytes), a per-task breakdown when task labels exist, and a tag histogram. Use before a large recall or when memories seem missing - it distinguishes an empty store from a locked one from records stranded under another project path.",
+          "Report the health and shape of the OpenMind store: path, encryption state, size, entry counts (total, visible here, pinned, stranded), oldest/newest visible memory, a per-project breakdown of the visible memories (counts and bytes), a per-scope breakdown (project/workspace/global), a per-task breakdown when task labels exist, and a tag histogram. Use before a large recall or when memories seem missing - it distinguishes an empty store from a locked one from records stranded under another project path.",
         args: {
           tags: tool.schema.boolean().optional().describe("Include the tag histogram (default true)."),
         },
@@ -3793,6 +3809,7 @@ let startupWarning = "";
                   maxMemories: stats.maxMemories,
                   projects: stats.projects,
                   tasks: stats.tasks,
+                  scopes: stats.scopes,
                   indexDocs: stats.indexDocs,
                   indexTerms: stats.indexTerms,
                   indexLimited: stats.indexLimited,
@@ -4088,12 +4105,13 @@ async execute(args, context) {
 
       memory_prune: tool({
         description:
-          "Permanently delete saved memories the user no longer wants or needs. Match by IDs, exact text search, tags, or task/challenge label. A deletion preview is returned unless confirm is true.",
+          "Permanently delete saved memories the user no longer wants or needs. Match by IDs, exact text search, tags, task/challenge label, or scope. A deletion preview is returned unless confirm is true.",
         args: {
           ids: tool.schema.array(tool.schema.string()).optional().describe("Memory IDs to delete."),
           query: tool.schema.string().optional().describe("Case-insensitive text to match."),
           tags: tool.schema.array(tool.schema.string()).optional().describe("Delete memories having any of these tags."),
           task: tool.schema.string().optional().describe("Delete memories carrying this task/challenge label (exact, case-insensitive)."),
+          scope: tool.schema.enum(["project", "global", "workspace"]).optional().describe("Narrow deletion to this memory scope. Can be used alone to delete all visible memories in that scope."),
           confirm: tool.schema.boolean().optional().describe("Set true only after the user has approved the matching deletion."),
         },
         async execute(args, context) {
@@ -4101,8 +4119,11 @@ async execute(args, context) {
           const query = String(args.query || "").trim().toLowerCase();
           const tags = asArray(args.tags).map((tag) => tag.toLowerCase());
           const task = String(args.task || "").trim().toLowerCase();
-          if (ids.size === 0 && !query && tags.length === 0 && !task)
-            return "Choose at least one id, query, tag, or task before deleting memories.";
+          const scopeFilter = String(args.scope || "").trim().toLowerCase();
+          const hasContentSelector = ids.size > 0 || !!query || tags.length > 0 || !!task;
+          const hasSelector = hasContentSelector || !!scopeFilter;
+          if (!hasSelector)
+            return "Choose at least one id, query, tag, task, or scope before deleting memories.";
           return guarded(() =>
             withStoreGuard(async () => {
               await ensureLoaded(file, autoPassword);
@@ -4115,6 +4136,8 @@ async execute(args, context) {
               }
               const matches = vault.entries.filter((memory) => {
                 if (!visibleToProject(memory, projectKey(context), context?.worktree || context?.directory)) return false;
+                if (scopeFilter && String(memory.scope || "project").toLowerCase() !== scopeFilter) return false;
+                if (!hasContentSelector) return true; // scope-only: everything visible in that scope
                 if (ids.has(memory.id)) return true;
                 if (query && [memory.text, memory.source, ...(memory.tags || [])].filter(Boolean).join(" ").toLowerCase().includes(query)) return true;
                 if (task && String(memory.task || "").toLowerCase() === task) return true;
@@ -4521,7 +4544,7 @@ async execute(args, context) {
         args: {},
         async execute() {
           return [
-            "OpenMind v7.5.7 — Quick help",
+            "OpenMind v7.5.8 — Quick help",
             "",
             "Tools:",
             "  memory_remember {text,tags,source,pinned,dedupe,scope,task}  - save a project fact",
@@ -4529,7 +4552,7 @@ async execute(args, context) {
             "  memory_list {limit,task,scope,last,after,before}   - recent visible memories",
             "  memory_update {id,text,tags,source,pinned,task}   - edit by id (short or full)",
             "  memory_forget {ids:[]}                            - delete by id",
-            "  memory_prune {ids,tags,query,task,confirm}        - bulk delete (preview first)",
+            "  memory_prune {ids,tags,query,task,scope,confirm}  - bulk delete (preview first)",
             "  memory_delete_store {confirm:true}                - delete everything + file",
             "  memory_export {scope,task,maxEntries,maxChars}  - backup as JSON (capped: 200 entries / 32k chars)",
             "  memory_import {data|file,confirm,onConflict,reassignToCurrent}",
