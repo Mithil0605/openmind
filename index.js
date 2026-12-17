@@ -3528,9 +3528,18 @@ let startupWarning = "";
       const timestamp = now();
       let outcome = null;
       if (dedupe !== false) {
-        const existing = vault.entries.find(
-          (memory) => visibleToProject(memory, key) && isDuplicate(memory.text, trimmed),
-        );
+        const newTask = String(task || "").trim().toLowerCase();
+        const newScope = String(scope || "project");
+        const existing = vault.entries.find((memory) => {
+          if (!visibleToProject(memory, key) || !isDuplicate(memory.text, trimmed)) return false;
+          // v7.5.9: never merge across different explicit task labels or scopes —
+          // the same text can be a valid fact for two different challenges/scopes.
+          const existingTask = String(memory.task || "").trim().toLowerCase();
+          if (existingTask && newTask && existingTask !== newTask) return false;
+          const existingScope = String(memory.scope || "project");
+          if (existingScope !== newScope) return false;
+          return true;
+        });
         if (existing) {
           // The update path mutates an entry that is already in the vault, so it
           // has to go through the same sanitizer as the create path: without it
@@ -3598,7 +3607,7 @@ let startupWarning = "";
     tool: {
       memory_remember: tool({
         description:
-          "Explicitly save a durable OpenMind preference or project fact. Memories may be stored with scope project (default), global, or workspace; project-scoped memories belong to the worktree they are saved in, workspace-scoped ones to the workspace they were saved under. Attach a task/challenge label to keep the fact bound to the task it was saved for. Never use this for conversational/session details; sessions are not saved by OpenMind. Identical or near-identical memories are updated instead of duplicated unless dedupe is false.",
+          "Explicitly save a durable OpenMind preference or project fact. Memories may be stored with scope project (default), global, or workspace; project-scoped memories belong to the worktree they are saved in, workspace-scoped ones to the workspace they were saved under. Attach a task/challenge label to keep the fact bound to the task it was saved for. Never use this for conversational/session details; sessions are not saved by OpenMind. Identical or near-identical memories in the same task and scope are updated instead of duplicated unless dedupe is false.",
         args: {
           text: tool.schema.string().min(1).max(MAX_TEXT_LENGTH).describe("The fact, preference, decision, or instruction to remember."),
           tags: tool.schema.array(tool.schema.string()).optional().describe("Optional tags for later recall. Max 50 tags, each truncated to 64 characters."),
@@ -4544,7 +4553,7 @@ async execute(args, context) {
         args: {},
         async execute() {
           return [
-            "OpenMind v7.5.8 — Quick help",
+            "OpenMind v7.5.9 — Quick help",
             "",
             "Tools:",
             "  memory_remember {text,tags,source,pinned,dedupe,scope,task}  - save a project fact",
