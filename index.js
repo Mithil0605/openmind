@@ -4336,10 +4336,11 @@ async execute(args, context) {
       }),
 
       memory_export: tool({
-        description: "Show the memory store location and export stored memories as JSON. Optionally narrow the export to one task/challenge label. Output is bounded (default 200 entries / 32000 chars, overridable with maxEntries/maxChars) so a large store cannot exhaust the model's context; truncated exports report truncated and total.",
+        description: "Show the memory store location and export stored memories as JSON. Optionally narrow the export to one task/challenge label and/or memory scope. Output is bounded (default 200 entries / 32000 chars, overridable with maxEntries/maxChars) so a large store cannot exhaust the model's context; truncated exports report truncated and total.",
         args: {
           scope: tool.schema.enum(["visible", "all"]).optional().describe("visible is default (current worktree only); all is a full-store view that crosses project boundaries - it includes every project's memories and the legacy global-scope entries that no project can see."),
           task: tool.schema.string().optional().describe("Only export memories carrying this task/challenge label (exact, case-insensitive)."),
+          memoryScope: tool.schema.enum(["project", "global", "workspace"]).optional().describe("Only export memories stored with this memory scope (project/workspace/global). Distinct from `scope`, which controls visibility breadth."),
           maxEntries: tool.schema.number().int().min(1).max(1000).optional().describe("Maximum number of memories included in the export (default 200, hard cap 1000). The export is truncated when the store holds more."),
           maxChars: tool.schema.number().int().min(1000).max(2000000).optional().describe("Maximum serialized character length of the export JSON (default 32000, hard cap 2000000)."),
         },
@@ -4361,9 +4362,15 @@ async execute(args, context) {
               // v7.5.6: optional task filter, applied after the visibility scope,
               // so `scope: "all", task: "x"` archives that task across projects.
               const taskFilter = String(args.task || "").trim().toLowerCase();
-              const exported = taskFilter
+              const taskScoped = taskFilter
                 ? scoped.filter((memory) => String(memory.task || "").toLowerCase() === taskFilter)
                 : scoped;
+              // v7.5.10: optional memory-scope filter (project/workspace/global).
+              // Named memoryScope to avoid collision with export `scope` (visible|all).
+              const memoryScope = String(args.memoryScope || "").trim().toLowerCase();
+              const exported = memoryScope
+                ? taskScoped.filter((memory) => String(memory.scope || "project").toLowerCase() === memoryScope)
+                : taskScoped;
               const crossProject = args.scope === "all";
               // Export is bounded so a large store cannot exhaust the model's
               // context: maxEntries (default 200, hard cap 1000) and maxChars
@@ -4382,6 +4389,7 @@ async execute(args, context) {
                     encrypted: vault.encrypted,
                     scope: crossProject ? "all" : "visible",
                     ...(taskFilter ? { task: taskFilter } : {}),
+                    ...(memoryScope ? { memoryScope } : {}),
                     ...(crossProject
                       ? {
                           warning:
@@ -4406,7 +4414,7 @@ async execute(args, context) {
               return {
                 title: "Memory export",
                 output,
-                metadata: { file, count: selected.length, legacyGlobal: legacyGlobalOf(selected), truncated, total: exported.length, ...(taskFilter ? { task: taskFilter } : {}) },
+                metadata: { file, count: selected.length, legacyGlobal: legacyGlobalOf(selected), truncated, total: exported.length, ...(taskFilter ? { task: taskFilter } : {}), ...(memoryScope ? { memoryScope } : {}) },
               };
             }),
           );
@@ -4553,7 +4561,7 @@ async execute(args, context) {
         args: {},
         async execute() {
           return [
-            "OpenMind v7.5.9 — Quick help",
+            "OpenMind v7.5.10 — Quick help",
             "",
             "Tools:",
             "  memory_remember {text,tags,source,pinned,dedupe,scope,task}  - save a project fact",
@@ -4563,7 +4571,7 @@ async execute(args, context) {
             "  memory_forget {ids:[]}                            - delete by id",
             "  memory_prune {ids,tags,query,task,scope,confirm}  - bulk delete (preview first)",
             "  memory_delete_store {confirm:true}                - delete everything + file",
-            "  memory_export {scope,task,maxEntries,maxChars}  - backup as JSON (capped: 200 entries / 32k chars)",
+            "  memory_export {scope,task,memoryScope,maxEntries,maxChars} - backup as JSON (capped: 200/32k)",
             "  memory_import {data|file,confirm,onConflict,reassignToCurrent}",
             "  memory_stats                                      - health, format, index, suggestions",
             "  memory_tags                                       - tag vocabulary",

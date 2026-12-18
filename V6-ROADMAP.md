@@ -9,7 +9,7 @@ the current tree, i.e. none of these are caught by the existing suite.
 
 
 
-## Status (as of 7.5.9)
+## Status (as of 7.5.10)
 
 **Shipped in 6.0.0 — P0 #1, #2, #3, #4, #5 and #20.** All five correctness bugs are
 fixed and each one is pinned by a regression test, so a reintroduction is caught before release.
@@ -229,6 +229,11 @@ merges a near-identical memory across different explicit task labels or differen
 scopes. The same text can be a valid fact in two challenges; cross-task merges
 previously collapsed/relabeled them. Same-task (or unlabeled-compatible) dedupe
 is unchanged.
+
+**Shipped in 7.5.10 — memory-scope filter for export.** `memory_export` accepts
+`memoryScope` (`project|workspace|global`) to export only one memory scope. Named
+`memoryScope` to avoid collision with export `scope` (visible|all visibility
+breadth). Composes with `task`.
 
 ---
 
@@ -530,5 +535,6 @@ each historical fixture and asserts the v6 result.
 | **v7.5.7 (scope filter)** — shipped | memory_recall/memory_list scope filter | Narrow recall/list to project/workspace/global scope for cleaner per-challenge views. |
 | **v7.5.8 (scope prune+stats)** — shipped | memory_prune scope filter + stats scope breakdown | Scope-aware cleanup (AND-narrowing) and scope distribution in stats. |
 | **v7.5.9 (task-aware dedupe)** — shipped | dedupe guards on task+scope | Prevents cross-task/scope collapse of identical facts; preserves same-task dedupe. |
+| **v7.5.10 (export memoryScope)** — shipped | memory_export memoryScope filter | Export a single memory scope (project/workspace/global) without naming collision with export breadth `scope`. |
 | **v6.3.3 (session identity)** — shipped | `useSessionProject` plugin option: session-scoped project key | Closes the last open project-identity gap: the instance project no longer silently wins over a deliberately moved session. |
 | **v6.4 (security + reach)** | P2 #14 Argon2id re-key, P2 #15 npm publish, #13 semantic recall | Argon2id is a cheap, high-value hardening; publishing makes the fixes usable by others. |
