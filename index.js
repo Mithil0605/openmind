@@ -3648,7 +3648,7 @@ let startupWarning = "";
       }),
 
       memory_update: tool({
-        description: "Update an existing saved OpenMind memory by id. Text, tags, source, pinned, and task can be changed; the store is rewritten atomically.",
+        description: "Update an existing saved OpenMind memory by id. Text, tags, source, pinned, task, and scope (project/workspace) can be changed; the store is rewritten atomically.",
         args: {
           id: tool.schema.string().min(1).describe("The memory id to update."),
           text: tool.schema.string().min(1).max(MAX_TEXT_LENGTH).optional().describe("New memory text."),
@@ -3656,6 +3656,8 @@ let startupWarning = "";
           source: tool.schema.string().optional().describe("Replace the memory's source."),
           pinned: tool.schema.boolean().optional().describe("Set or clear the pinned flag."),
           task: tool.schema.string().optional().describe("Replace the memory's task/challenge label (empty string clears it)."),
+          scope: tool.schema.enum(["project", "workspace"]).optional().describe("Move the memory between project and workspace scope (global is refused: it would hide the memory from project readers)."),
+          workspace: tool.schema.string().optional().describe("Owner directory when moving to workspace scope (defaults to the current worktree)."),
         },
         async execute(args, context) {
           return guarded(() =>
@@ -3670,6 +3672,11 @@ let startupWarning = "";
                 (entry) => entry.id === updateId && visibleToProject(entry, updateKey, context?.worktree || context?.directory),
               );
               if (!memory) return `No visible memory found with id ${cleanInline(args.id, 128)}.`;
+              // Global is invisible to project readers by design, so promoting a
+              // visible memory to global here would make it vanish from the
+              // caller's own view. Refuse instead of silently hiding the record.
+              if (args.scope === "global")
+                return "OpenMind: scope:\"global\" is not allowed here - global memories are invisible to project readers. Use project or workspace instead.";
               // Every field goes through the sanitizer: an update is a write
               // path too, and `source`/`tags` are rendered back to the model at
               // injection time, so an uncapped value must never reach the
@@ -3692,6 +3699,13 @@ let startupWarning = "";
                 source: args.source !== undefined ? args.source?.trim() || null : memory.source,
                 pinned: args.pinned !== undefined ? Boolean(args.pinned) : memory.pinned,
                 task: args.task !== undefined ? String(args.task).trim() || null : memory.task,
+                scope: args.scope ?? memory.scope,
+                workspace:
+                  args.scope === "workspace"
+                    ? String(args.workspace ?? context?.worktree ?? context?.directory ?? "") || null
+                    : args.scope === "project"
+                      ? null
+                      : memory.workspace,
                 updatedAt: now(),
               });
               if (!updated) return `Memory ${cleanInline(args.id, 128)} could not be updated: the result would be empty.`;
@@ -4561,13 +4575,13 @@ async execute(args, context) {
         args: {},
         async execute() {
           return [
-            "OpenMind v7.5.10 — Quick help",
+            "OpenMind v7.5.11 — Quick help",
             "",
             "Tools:",
             "  memory_remember {text,tags,source,pinned,dedupe,scope,task}  - save a project fact",
             "  memory_recall {query,tags,task,scope,limit,last,after,before} - search (use -term to exclude)",
             "  memory_list {limit,task,scope,last,after,before}   - recent visible memories",
-            "  memory_update {id,text,tags,source,pinned,task}   - edit by id (short or full)",
+            "  memory_update {id,text,tags,source,pinned,task,scope}  - edit by id (short or full)",
             "  memory_forget {ids:[]}                            - delete by id",
             "  memory_prune {ids,tags,query,task,scope,confirm}  - bulk delete (preview first)",
             "  memory_delete_store {confirm:true}                - delete everything + file",
