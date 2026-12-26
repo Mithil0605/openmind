@@ -3744,7 +3744,12 @@ let startupWarning = "";
               if (refusal) return refusal;
               const memories = await filterMemories(vault.entries, projectKey(context), args, recallIndex(vault, args), context?.worktree || context?.directory);
               if (!Array.isArray(memories)) return memories.error;
-              return memories.length ? memories.map(formatMemory).join("\n") + recallScopeNote(memories) : "No matching memories found.";
+              if (memories.length) return memories.map(formatMemory).join("\n") + recallScopeNote(memories);
+              const filters = [
+                args.task ? `task=${cleanInline(args.task, 64)}` : null,
+                args.scope ? `scope=${cleanInline(args.scope, 32)}` : null,
+              ].filter(Boolean);
+              return `No matching memories found${filters.length ? ` (${filters.join(", ")})` : ""}.`;
             }),
           );
         },
@@ -3782,7 +3787,9 @@ let startupWarning = "";
                 )
                 .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt))
                 .slice(0, limit);
-              return memories.length ? memories.map(formatMemory).join("\n") + recallScopeNote(memories) : "No memories saved yet.";
+              return memories.length
+                ? memories.map(formatMemory).join("\n") + recallScopeNote(memories)
+                : `No memories saved yet${taskFilter || scopeFilter ? ` (${[taskFilter ? `task=${cleanInline(args.task, 64)}` : null, scopeFilter ? `scope=${cleanInline(args.scope, 32)}` : null].filter(Boolean).join(", ")})` : ""}.`;
             }),
           );
         },
@@ -3848,6 +3855,8 @@ let startupWarning = "";
           "List the tags in use across the memories visible to this project, most frequent first, with counts. Use it to discover the vocabulary before calling memory_recall with `tags`.",
         args: {
           limit: tool.schema.number().int().min(1).max(100).optional().describe("Maximum tags to return (default 50)."),
+          task: tool.schema.string().optional().describe("Only count tags from memories carrying this task/challenge label."),
+          scope: tool.schema.enum(["project", "global", "workspace"]).optional().describe("Only count tags from memories stored with this scope."),
         },
         async execute(args, context) {
           return guarded(() =>
@@ -3856,15 +3865,27 @@ let startupWarning = "";
               const vault = getVault(file);
               const refusal = storeRefusal(vault);
               if (refusal) return refusal;
-              const visible = vault.entries.filter((memory) => visibleToProject(memory, projectKey(context), context?.worktree || context?.directory));
+              const taskFilter = String(args.task || "").trim().toLowerCase();
+              const scopeFilter = String(args.scope || "").trim().toLowerCase();
+              const visible = vault.entries.filter(
+                (memory) =>
+                  visibleToProject(memory, projectKey(context), context?.worktree || context?.directory) &&
+                  (!taskFilter || String(memory.task || "").toLowerCase() === taskFilter) &&
+                  (!scopeFilter || String(memory.scope || "project").toLowerCase() === scopeFilter),
+              );
               const limit = Math.max(1, Math.min(Number(args.limit || MAX_TAG_REPORT), 100));
               const tags = tagHistogram(visible).slice(0, limit);
+              const filters = [
+                taskFilter ? `task=${cleanInline(args.task, 64)}` : null,
+                scopeFilter ? `scope=${cleanInline(args.scope, 32)}` : null,
+              ].filter(Boolean);
+              const hint = filters.length ? ` for ${filters.join(", ")}` : "";
               return {
                 title: "Memory tags",
                 output: tags.length
                   ? tags.map((item) => `- ${item.tag} (${item.count})`).join("\n")
-                  : "No tags yet: no memories are saved for this project.",
-                metadata: { count: tags.length, memories: visible.length },
+                  : `No tags yet${hint}: no matching memories are visible for this project.`,
+                metadata: { count: tags.length, memories: visible.length, ...(taskFilter ? { task: taskFilter } : {}), ...(scopeFilter ? { scope: scopeFilter } : {}) },
               };
             }),
           );
@@ -4575,7 +4596,7 @@ async execute(args, context) {
         args: {},
         async execute() {
           return [
-            "OpenMind v7.5.11 — Quick help",
+            "OpenMind v7.5.12 — Quick help",
             "",
             "Tools:",
             "  memory_remember {text,tags,source,pinned,dedupe,scope,task}  - save a project fact",
@@ -4588,7 +4609,7 @@ async execute(args, context) {
             "  memory_export {scope,task,memoryScope,maxEntries,maxChars} - backup as JSON (capped: 200/32k)",
             "  memory_import {data|file,confirm,onConflict,reassignToCurrent}",
             "  memory_stats                                      - health, format, index, suggestions",
-            "  memory_tags                                       - tag vocabulary",
+            "  memory_tags {limit,task,scope}                    - tag vocabulary",
             "  memory_unlock {password|passwordFile}             - enable/set encryption",
             "  memory_reassign {ids?,includeForeign,confirm}     - adopt stranded memories",
             "  memory_inspect {id}                               - full metadata for one memory",
