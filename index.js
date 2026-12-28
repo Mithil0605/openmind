@@ -2914,7 +2914,7 @@ function parseImportPayload(text) {
   return { list };
 }
 
-function planImport(list, { key, existing, ownedIDs, onConflict, reassignToCurrent, makeID }) {
+function planImport(list, { key, existing, ownedIDs, onConflict, reassignToCurrent, makeID, task }) {
   const plan = {
     create: [],
     // Ids this plan is allowed to REPLACE on disk. A record owned by another
@@ -2995,6 +2995,10 @@ function planImport(list, { key, existing, ownedIDs, onConflict, reassignToCurre
     // Mark provenance so the injection fence treats restored text as external
     // data, exactly like /listen content.
     if (!sanitized.tags.includes("imported")) sanitized.tags = [...sanitized.tags, "imported"].slice(0, 50);
+    // v7.5.13: optional explicit task label applied to every imported entry.
+    // Applied after ownership checks so it can never influence where a record
+    // is allowed to land, only which challenge it is tagged for.
+    if (task) sanitized.task = cleanInline(task, 64) || null;
     plan.create.push(sanitized);
   }
   return plan;
@@ -3894,13 +3898,14 @@ let startupWarning = "";
 
       memory_import: tool({
         description:
-          "Restore memories from a memory_export payload (JSON text or a file). Dry run by default: pass confirm: true to write. Every entry is re-sanitized and capped; entries recorded against another project are rejected unless reassignToCurrent is set, so a restore cannot seed another project's memory space. Legacy global records are re-homed into this project (they belong to nobody, and leaving them global would make them invisible and bulk-adoptable by another project). onConflict is skip (default), overwrite or new-id; overwrite may only replace a record this project owns - a foreign id is always given a fresh id. Imported entries get the `imported` tag, which marks them untrusted at injection time.",
+          "Restore memories from a memory_export payload (JSON text or a file). Dry run by default: pass confirm: true to write. Every entry is re-sanitized and capped; entries recorded against another project are rejected unless reassignToCurrent is set, so a restore cannot seed another project's memory space. Legacy global records are re-homed into this project (they belong to nobody, and leaving them global would make them invisible and bulk-adoptable by another project). onConflict is skip (default), overwrite or new-id; overwrite may only replace a record this project owns - a foreign id is always given a fresh id. Optionally pass `task` to tag every imported entry for one challenge. Imported entries get the `imported` tag, which marks them untrusted at injection time.",
         args: {
           data: tool.schema.string().optional().describe("The JSON text produced by memory_export (or its `memories` array)."),
           file: tool.schema.string().optional().describe("Path to a file containing that JSON. Ignored if `data` is given."),
           confirm: tool.schema.boolean().optional().describe("Set true to write the entries. Without it, only a preview is returned."),
           onConflict: tool.schema.enum(["skip", "overwrite", "new-id"]).optional().describe("What to do when an entry id already exists in the store: skip (default), overwrite, or new-id."),
           reassignToCurrent: tool.schema.boolean().optional().describe("Also adopt entries recorded against a different project, rewriting them to this worktree. Off by default."),
+          task: tool.schema.string().optional().describe("Apply this task/challenge label to every imported memory (overrides the label in the payload)."),
         },
         async execute(args, context) {
           return guarded(() =>
@@ -3940,6 +3945,7 @@ let startupWarning = "";
               const onConflict = ["skip", "overwrite", "new-id"].includes(String(args.onConflict))
                 ? String(args.onConflict)
                 : "skip";
+              const taskOverride = String(args.task || "").trim() ? cleanInline(args.task, 64) : null;
               // Two different sets, deliberately: `existing` is every id in the
               // store (so a collision is always detected), while `ownedIDs` is
               // only what this project may replace. Collapsing them would let an
@@ -3954,6 +3960,7 @@ let startupWarning = "";
                 ownedIDs,
                 onConflict,
                 reassignToCurrent: args.reassignToCurrent === true,
+                task: taskOverride,
                 makeID: randomUUID,
               });
 
@@ -3968,6 +3975,7 @@ let startupWarning = "";
                     otherProject: plan.otherProjectSkipped,
                     adopted: plan.adopted,
                     renamed: plan.renamed,
+                    ...(taskOverride ? { task: taskOverride } : {}),
                   },
                 };
               }
@@ -4003,6 +4011,7 @@ let startupWarning = "";
                   renamed: plan.renamed,
                   file,
                   encrypted: vault.encrypted,
+                  ...(taskOverride ? { task: taskOverride } : {}),
                 },
               };
             }),
@@ -4596,7 +4605,7 @@ async execute(args, context) {
         args: {},
         async execute() {
           return [
-            "OpenMind v7.5.12 — Quick help",
+            "OpenMind v7.5.13 — Quick help",
             "",
             "Tools:",
             "  memory_remember {text,tags,source,pinned,dedupe,scope,task}  - save a project fact",
@@ -4607,7 +4616,7 @@ async execute(args, context) {
             "  memory_prune {ids,tags,query,task,scope,confirm}  - bulk delete (preview first)",
             "  memory_delete_store {confirm:true}                - delete everything + file",
             "  memory_export {scope,task,memoryScope,maxEntries,maxChars} - backup as JSON (capped: 200/32k)",
-            "  memory_import {data|file,confirm,onConflict,reassignToCurrent}",
+            "  memory_import {data|file,confirm,onConflict,reassignToCurrent,task}",
             "  memory_stats                                      - health, format, index, suggestions",
             "  memory_tags {limit,task,scope}                    - tag vocabulary",
             "  memory_unlock {password|passwordFile}             - enable/set encryption",
