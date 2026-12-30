@@ -1535,6 +1535,9 @@ function sanitizeEntry(item) {
     // v7.5.4: optional task/challenge label. Inline-clean and capped like a tag,
     // because it is rendered back to the model in recall and injection output.
     task: typeof item.task === "string" && item.task.trim() ? cleanInline(item.task, 64) : null,
+    // v7.6.0: optional absolute expiry timestamp (ISO). Expired entries are
+    // hidden from recall/list/injection and can be removed with memory_prune.
+    expiresAt: cleanTimestamp(item.expiresAt) || null,
     createdAt: cleanTimestamp(item.createdAt),
     updatedAt: cleanTimestamp(item.updatedAt),
   };
@@ -2324,6 +2327,39 @@ function parseTimeSpec(raw, label, nowMs) {
   return { ms: parsed };
 }
 
+// OpenMind v7.6.0: time-to-live for temporary facts (e.g. CTF leads).
+// Relative specs are future-oriented, unlike last/after/before.
+const MAX_EXPIRY_MS = 10 * 365 * 24 * 60 * 60 * 1000;
+function parseExpires(raw, nowMs = Date.now()) {
+  const text = String(raw ?? "").trim();
+  if (!text) return { ms: null, iso: null };
+  let ms;
+  const relative = /^(\d{1,9})\s*(s|m|h|d|w|y)$/i.exec(text);
+  if (relative) {
+    const amount = Number(relative[1]);
+    if (!Number.isFinite(amount) || amount <= 0)
+      return { error: "OpenMind: expires must be a positive duration such as 30m, 12h, 7d or 2w, or a future ISO date/epoch." };
+    ms = nowMs + amount * TIME_UNITS[relative[2].toLowerCase()];
+  } else if (/^\d+$/.test(text)) {
+    const value = Number(text);
+    if (!Number.isSafeInteger(value) || (text.length !== 10 && text.length !== 13))
+      return { error: "OpenMind: expires looks like an epoch value but is not 10 (seconds) or 13 (milliseconds) digits." };
+    ms = text.length === 10 ? value * 1000 : value;
+  } else {
+    ms = Date.parse(text);
+    if (!Number.isFinite(ms))
+      return { error: `OpenMind: could not parse expires (${text.slice(0, 40)}). Use a duration such as 7d, an ISO date, or an epoch.` };
+  }
+  if (ms <= nowMs) return { error: "OpenMind: expires must be in the future." };
+  if (ms > nowMs + MAX_EXPIRY_MS) return { error: "OpenMind: expires cannot be more than 10 years in the future." };
+  return { ms, iso: new Date(ms).toISOString() };
+}
+
+function isExpired(memory, nowMs = Date.now()) {
+  const stamp = Date.parse(memory?.expiresAt || "");
+  return Number.isFinite(stamp) && stamp <= nowMs;
+}
+
 // Collapses last/after/before into one interval. When several lower (or upper)
 // bounds are given the most restrictive one wins, which is what "after X and
 // last Y" intuitively means.
@@ -2476,6 +2512,7 @@ async function filterMemories(memories, key, args = {}, index = null, dir = null
   const candidates = memories.filter(
     (memory) =>
       visibleToProject(memory, key, dir) &&
+      !isExpired(memory) &&
       inTimeWindow(memory, window) &&
       (!taskFilter || String(memory.task || "").toLowerCase() === taskFilter) &&
       (!scopeFilter || String(memory.scope || "project").toLowerCase() === scopeFilter),
@@ -2632,7 +2669,8 @@ function formatMemory(memory) {
   const pin = memory.pinned ? " pinned" : "";
   const scope = scopeLabel(memory);
   const task = memory.task ? `, task:${memory.task}` : "";
-  return `- ${shortId(memory.id)}${tags}${pin} (${scope}${task}, ${memory.updatedAt})\n  ${memory.text}`;
+  const expires = memory.expiresAt ? `, expires:${String(memory.expiresAt).slice(0, 10)}` : "";
+  return `- ${shortId(memory.id)}${tags}${pin} (${scope}${task}${expires}, ${memory.updatedAt})\n  ${memory.text}`;
 }
 
 function formatMemorySummary(memory) {
@@ -2641,7 +2679,8 @@ function formatMemorySummary(memory) {
   const tags = memory.tags?.length ? ` [${memory.tags.join(", ")}]` : "";
   const scope = scopeLabel(memory);
   const task = memory.task ? `, task:${memory.task}` : "";
-  return `- ${shortId(memory.id)}${tags} (${scope}${task}, ${memory.updatedAt})\n  ${excerpt}`;
+  const expires = memory.expiresAt ? `, expires:${String(memory.expiresAt).slice(0, 10)}` : "";
+  return `- ${shortId(memory.id)}${tags} (${scope}${task}${expires}, ${memory.updatedAt})\n  ${excerpt}`;
 }
 
 // v7.5.3: task/challenge isolation at recall time. When a single result set
@@ -2755,7 +2794,9 @@ function scopeBreakdown(entries) {
 
 function buildStats(vault, key, file, bytes, ctxDir = null) {
   const dir = ctxDir;
-  const visible = vault.entries.filter((memory) => visibleToProject(memory, key, dir));
+  const inScope = vault.entries.filter((memory) => visibleToProject(memory, key, dir));
+  const expired = inScope.filter((memory) => isExpired(memory));
+  const visible = inScope.filter((memory) => !isExpired(memory));
   const foreign = classifyForeign(vault.entries, key, dir, file);
   // Accumulated in a loop rather than Math.min(...stamps): a store with a few
   // hundred thousand entries exceeds the argument limit and throws a
@@ -2778,6 +2819,7 @@ function buildStats(vault, key, file, bytes, ctxDir = null) {
     size: formatBytes(bytes),
     total: vault.entries.length,
     visible: visible.length,
+    expired: expired.length,
     pinned: visible.filter((memory) => memory.pinned).length,
     orphaned: foreign.orphans,
     foreignLive: foreign.live,
@@ -2815,6 +2857,7 @@ function formatStats(stats, key) {
     `  max memories: ${stats.maxMemories} (soft cap; least-recent evicted when exceeded)`,
     `  current project: ${key ?? "(none)"}`,
     `  memories: ${stats.total} total, ${stats.visible} visible here, ${stats.pinned} pinned (visible)`,
+    ...(stats.expired > 0 ? [`  expired: ${stats.expired} (visible, hidden from recall/list/injection; remove with memory_prune {expired:true})`] : []),
   ];
   if (stats.projects?.length) {
     lines.push(`  projects (visible): ${stats.projects.map((item) => `${item.project}=${item.count}`).join(", ")}`);
@@ -3042,10 +3085,11 @@ function budgetMemories(memories, { limit, maxChars, itemMaxChars }) {
     // v7.5.4: an explicit task/challenge label travels with the entry, so the
     // model can see which task a memory was saved for instead of guessing.
     const task = memory.task ? ` (task: ${quoteMemory(memory.task)})` : "";
-    const cost = text.length + tags.length + task.length + 2;
+    const expires = memory.expiresAt ? ` (expires ${quoteMemory(String(memory.expiresAt).slice(0, 10))})` : "";
+    const cost = text.length + tags.length + task.length + expires.length + 2;
     if (used + cost > maxChars) continue;
     used += cost;
-    chosen.push({ ...memory, text, _injectTags: tags, _injectTask: task });
+    chosen.push({ ...memory, text, _injectTags: tags, _injectTask: task, _injectExpires: expires });
   }
   // `dropped` is derived rather than counted in two places: a `break` on the
   // limit and a `continue` on the budget both reduce the same total, and the
@@ -3154,7 +3198,7 @@ function memoryBlock(memories) {
     // _injectTags is built already-escaped in budgetMemories. The fallback below is
     // only reached for callers that did not go through the budget, so it escapes
     // on both paths.
-    ...memories.map((memory) => `- ${quoteMemory(memory.text)}${memory._injectTags ?? (memory.tags?.length ? ` [${quoteMemory(memory.tags.join(", "))}]` : "")}${memory._injectTask ?? (memory.task ? ` (task: ${quoteMemory(memory.task)})` : "")}`),
+    ...memories.map((memory) => `- ${quoteMemory(memory.text)}${memory._injectTags ?? (memory.tags?.length ? ` [${quoteMemory(memory.tags.join(", "))}]` : "")}${memory._injectTask ?? (memory.task ? ` (task: ${quoteMemory(memory.task)})` : "")}${memory._injectExpires ?? (memory.expiresAt ? ` (expires ${quoteMemory(String(memory.expiresAt).slice(0, 10))})` : "")}`),
     "</openmind-memories>",
   ].join("\n");
 }
@@ -3520,12 +3564,14 @@ let startupWarning = "";
 
   // Single write path, shared by memory_remember and listen_analyze's
   // permanent:true, so both get identical dedupe, capping and disk semantics.
-  const saveMemory = async ({ text, tags, source, pinned, dedupe, scope, workspace, task }, context) =>
+  const saveMemory = async ({ text, tags, source, pinned, dedupe, scope, workspace, task, expires }, context) =>
     withStoreGuard(async () => {
       await ensureLoaded(file, autoPassword);
       const vault = getVault(file);
       const refusal = storeRefusal(vault);
       if (refusal) return { error: refusal };
+      const expiry = String(expires ?? "").trim() ? parseExpires(expires) : { ms: null, iso: null };
+      if (expiry.error) return expiry.error;
       const key = projectKey(context);
       const trimmed = String(text).trim().slice(0, MAX_TEXT_LENGTH);
       const tagList = asArray(tags).slice(0, 50);
@@ -3556,6 +3602,7 @@ let startupWarning = "";
             source: source ?? existing.source,
             pinned: pinned !== undefined ? Boolean(pinned) : existing.pinned,
             task: task ?? existing.task,
+            expiresAt: expiry.iso ?? existing.expiresAt,
             updatedAt: timestamp,
           });
           if (!merged) return { error: "OpenMind: refusing to save an empty memory." };
@@ -3578,6 +3625,7 @@ let startupWarning = "";
           project: key,
           workspace: scope === "workspace" ? String(workspace ?? context?.worktree ?? context?.directory ?? "") || null : null,
           task: task ?? null,
+          expiresAt: expiry.iso ?? null,
           createdAt: timestamp,
           updatedAt: timestamp,
         });
@@ -3611,7 +3659,7 @@ let startupWarning = "";
     tool: {
       memory_remember: tool({
         description:
-          "Explicitly save a durable OpenMind preference or project fact. Memories may be stored with scope project (default), global, or workspace; project-scoped memories belong to the worktree they are saved in, workspace-scoped ones to the workspace they were saved under. Attach a task/challenge label to keep the fact bound to the task it was saved for. Never use this for conversational/session details; sessions are not saved by OpenMind. Identical or near-identical memories in the same task and scope are updated instead of duplicated unless dedupe is false.",
+          "Explicitly save a durable OpenMind preference or project fact. Memories may be stored with scope project (default), global, or workspace; project-scoped memories belong to the worktree they are saved in, workspace-scoped ones to the workspace they were saved under. Attach a task/challenge label to keep the fact bound to the task it was saved for. Set expires for a temporary fact (e.g. a 7d lead); expired memories are hidden from recall/list/injection and can be removed with memory_prune {expired:true}. Never use this for conversational/session details; sessions are not saved by OpenMind. Identical or near-identical memories in the same task and scope are updated instead of duplicated unless dedupe is false.",
         args: {
           text: tool.schema.string().min(1).max(MAX_TEXT_LENGTH).describe("The fact, preference, decision, or instruction to remember."),
           tags: tool.schema.array(tool.schema.string()).optional().describe("Optional tags for later recall. Max 50 tags, each truncated to 64 characters."),
@@ -3620,6 +3668,7 @@ let startupWarning = "";
           dedupe: tool.schema.boolean().optional().describe("Set false to force a new memory even when the text closely matches an existing one."),
           scope: tool.schema.enum(["project", "global", "workspace"]).optional().describe("Storage scope: project (default), global, or workspace."),
           task: tool.schema.string().optional().describe("Optional task/challenge label (max 64 chars). Shown in recall and injection, and filterable with memory_recall {task}."),
+          expires: tool.schema.string().optional().describe("Optional time-to-live: a future duration (30m, 12h, 7d, 2w) or ISO date/epoch. Expired memories are hidden from recall/list/injection."),
         },
         async execute(args, context) {
           const scope = normalizeScope(args.scope);
@@ -3634,6 +3683,7 @@ let startupWarning = "";
                 scope,
                 workspace: scope === "workspace" ? context?.worktree ?? context?.directory ?? null : undefined,
                 task: args.task,
+                expires: args.expires,
               },
               context,
             );
@@ -3652,7 +3702,7 @@ let startupWarning = "";
       }),
 
       memory_update: tool({
-        description: "Update an existing saved OpenMind memory by id. Text, tags, source, pinned, task, and scope (project/workspace) can be changed; the store is rewritten atomically.",
+        description: "Update an existing saved OpenMind memory by id. Text, tags, source, pinned, task, scope (project/workspace), and expires (time-to-live) can be changed; the store is rewritten atomically.",
         args: {
           id: tool.schema.string().min(1).describe("The memory id to update."),
           text: tool.schema.string().min(1).max(MAX_TEXT_LENGTH).optional().describe("New memory text."),
@@ -3662,6 +3712,7 @@ let startupWarning = "";
           task: tool.schema.string().optional().describe("Replace the memory's task/challenge label (empty string clears it)."),
           scope: tool.schema.enum(["project", "workspace"]).optional().describe("Move the memory between project and workspace scope (global is refused: it would hide the memory from project readers)."),
           workspace: tool.schema.string().optional().describe("Owner directory when moving to workspace scope (defaults to the current worktree)."),
+          expires: tool.schema.string().optional().describe("Set or clear the time-to-live: a future duration (30m, 12h, 7d) or ISO date/epoch; empty string clears it."),
         },
         async execute(args, context) {
           return guarded(() =>
@@ -3681,6 +3732,12 @@ let startupWarning = "";
               // caller's own view. Refuse instead of silently hiding the record.
               if (args.scope === "global")
                 return "OpenMind: scope:\"global\" is not allowed here - global memories are invisible to project readers. Use project or workspace instead.";
+              let expiresAt = memory.expiresAt;
+              if (args.expires !== undefined) {
+                const expiry = String(args.expires).trim() ? parseExpires(args.expires) : { iso: null };
+                if (expiry.error) return expiry.error;
+                expiresAt = expiry.iso;
+              }
               // Every field goes through the sanitizer: an update is a write
               // path too, and `source`/`tags` are rendered back to the model at
               // injection time, so an uncapped value must never reach the
@@ -3703,6 +3760,7 @@ let startupWarning = "";
                 source: args.source !== undefined ? args.source?.trim() || null : memory.source,
                 pinned: args.pinned !== undefined ? Boolean(args.pinned) : memory.pinned,
                 task: args.task !== undefined ? String(args.task).trim() || null : memory.task,
+                expiresAt,
                 scope: args.scope ?? memory.scope,
                 workspace:
                   args.scope === "workspace"
@@ -3785,6 +3843,7 @@ let startupWarning = "";
                 .filter(
                   (memory) =>
                     visibleToProject(memory, projectKey(context), context?.worktree || context?.directory) &&
+                    !isExpired(memory) &&
                     inTimeWindow(memory, window) &&
                     (!taskFilter || String(memory.task || "").toLowerCase() === taskFilter) &&
                     (!scopeFilter || String(memory.scope || "project").toLowerCase() === scopeFilter),
@@ -3827,6 +3886,7 @@ let startupWarning = "";
                 metadata: {
                   total: stats.total,
                   visible: stats.visible,
+                  expired: stats.expired,
                   pinned: stats.pinned,
                   orphaned: stats.orphaned,
                   foreignLive: stats.foreignLive,
@@ -3874,6 +3934,7 @@ let startupWarning = "";
               const visible = vault.entries.filter(
                 (memory) =>
                   visibleToProject(memory, projectKey(context), context?.worktree || context?.directory) &&
+                  !isExpired(memory) &&
                   (!taskFilter || String(memory.task || "").toLowerCase() === taskFilter) &&
                   (!scopeFilter || String(memory.scope || "project").toLowerCase() === scopeFilter),
               );
@@ -4158,13 +4219,14 @@ async execute(args, context) {
 
       memory_prune: tool({
         description:
-          "Permanently delete saved memories the user no longer wants or needs. Match by IDs, exact text search, tags, task/challenge label, or scope. A deletion preview is returned unless confirm is true.",
+          "Permanently delete saved memories the user no longer wants or needs. Match by IDs, exact text search, tags, task/challenge label, scope, or expired (time-to-live elapsed). A deletion preview is returned unless confirm is true.",
         args: {
           ids: tool.schema.array(tool.schema.string()).optional().describe("Memory IDs to delete."),
           query: tool.schema.string().optional().describe("Case-insensitive text to match."),
           tags: tool.schema.array(tool.schema.string()).optional().describe("Delete memories having any of these tags."),
           task: tool.schema.string().optional().describe("Delete memories carrying this task/challenge label (exact, case-insensitive)."),
           scope: tool.schema.enum(["project", "global", "workspace"]).optional().describe("Narrow deletion to this memory scope. Can be used alone to delete all visible memories in that scope."),
+          expired: tool.schema.boolean().optional().describe("Set true to match only memories whose time-to-live has elapsed. Can be used alone to delete all expired visible memories."),
           confirm: tool.schema.boolean().optional().describe("Set true only after the user has approved the matching deletion."),
         },
         async execute(args, context) {
@@ -4173,10 +4235,11 @@ async execute(args, context) {
           const tags = asArray(args.tags).map((tag) => tag.toLowerCase());
           const task = String(args.task || "").trim().toLowerCase();
           const scopeFilter = String(args.scope || "").trim().toLowerCase();
+          const expiredOnly = args.expired === true;
           const hasContentSelector = ids.size > 0 || !!query || tags.length > 0 || !!task;
-          const hasSelector = hasContentSelector || !!scopeFilter;
+          const hasSelector = hasContentSelector || !!scopeFilter || expiredOnly;
           if (!hasSelector)
-            return "Choose at least one id, query, tag, task, or scope before deleting memories.";
+            return "Choose at least one id, query, tag, task, scope, or expired before deleting memories.";
           return guarded(() =>
             withStoreGuard(async () => {
               await ensureLoaded(file, autoPassword);
@@ -4190,7 +4253,8 @@ async execute(args, context) {
               const matches = vault.entries.filter((memory) => {
                 if (!visibleToProject(memory, projectKey(context), context?.worktree || context?.directory)) return false;
                 if (scopeFilter && String(memory.scope || "project").toLowerCase() !== scopeFilter) return false;
-                if (!hasContentSelector) return true; // scope-only: everything visible in that scope
+                if (expiredOnly && !isExpired(memory)) return false;
+                if (!hasContentSelector) return true; // scope/expired-only: everything visible matching those constraints
                 if (ids.has(memory.id)) return true;
                 if (query && [memory.text, memory.source, ...(memory.tags || [])].filter(Boolean).join(" ").toLowerCase().includes(query)) return true;
                 if (task && String(memory.task || "").toLowerCase() === task) return true;
@@ -4605,15 +4669,15 @@ async execute(args, context) {
         args: {},
         async execute() {
           return [
-            "OpenMind v7.5.13 — Quick help",
+            "OpenMind v7.6.0 — Quick help",
             "",
             "Tools:",
-            "  memory_remember {text,tags,source,pinned,dedupe,scope,task}  - save a project fact",
+            "  memory_remember {text,tags,source,pinned,dedupe,scope,task,expires} - save a project fact",
             "  memory_recall {query,tags,task,scope,limit,last,after,before} - search (use -term to exclude)",
             "  memory_list {limit,task,scope,last,after,before}   - recent visible memories",
-            "  memory_update {id,text,tags,source,pinned,task,scope}  - edit by id (short or full)",
+            "  memory_update {id,text,tags,source,pinned,task,scope,expires}  - edit by id (short or full)",
             "  memory_forget {ids:[]}                            - delete by id",
-            "  memory_prune {ids,tags,query,task,scope,confirm}  - bulk delete (preview first)",
+            "  memory_prune {ids,tags,query,task,scope,expired,confirm} - bulk delete (preview first)",
             "  memory_delete_store {confirm:true}                - delete everything + file",
             "  memory_export {scope,task,memoryScope,maxEntries,maxChars} - backup as JSON (capped: 200/32k)",
             "  memory_import {data|file,confirm,onConflict,reassignToCurrent,task}",
@@ -4645,6 +4709,7 @@ async execute(args, context) {
             "  - For strong per-challenge isolation, save with scope:\"workspace\" and/or a task label; filter recall/list by scope or task.",
             "  - Label a memory with task:<name> (memory_remember task) and filter with memory_recall/memory_list {task}.",
             "  - Finished a task? Archive it with memory_export {task} and delete it with memory_prune {task,confirm:true}.",
+            "  - Temporary lead? Save with expires:'7d'; expired memories hide until removed with memory_prune {expired:true,confirm:true}.",
           ].join("\n");
         },
       }),
@@ -4913,7 +4978,7 @@ async execute(args, context) {
         const vault = getVault(file);
         refusal = storeRefusal(vault);
         if (refusal) return null;
-        const visible = vault.entries.filter((memory) => visibleToProject(memory, projectKey(context), context?.worktree || context?.directory));
+        const visible = vault.entries.filter((memory) => visibleToProject(memory, projectKey(context), context?.worktree || context?.directory) && !isExpired(memory));
         return budgetMemories(orderForInjection(visible, lastUserMessageText, ensureIndex(vault)), {
           limit: injectLimit,
           maxChars: injectMaxChars,

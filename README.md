@@ -124,7 +124,7 @@ Windows example:
 
 ## Tools
 
-- `memory_remember`: explicitly save a project memory (identical or near-identical text updates the existing memory instead of duplicating)
+- `memory_remember`: explicitly save a project memory (identical or near-identical text updates the existing memory instead of duplicating). Supports `scope`, `task`, and `expires` (a future duration such as `30m`, `12h`, `7d`, or an ISO date/epoch) for temporary facts.
 - `memory_update`: update text, tags, source, or the pinned flag of an existing memory by id
 - `memory_recall`: search memories with BM25-style ranking; prefix a token with `-` to exclude memories containing it (a query made only of exclusions still returns the project's other memories, ordered by pin and recency). Narrow by time with `last` (`7d`), `after` or `before`. Ranking modes: `keyword` (BM25, default), `semantic` (embedding-based via the local MiniLM embedder), and `hybrid` (BM25 + embedding fused via reciprocal rank fusion).
 - `memory_list`: list recent memories; accepts the same `last` / `after` / `before` window
@@ -132,7 +132,7 @@ Windows example:
 - `memory_stats`: report store health and shape: path, encryption state, size, store format and pending migrations, the active key-derivation function (Argon2id or scrypt) with any pending KDF upgrade, entry counts (total, visible here, pinned, stranded), oldest/newest visible memory, tag histogram, and whether the search index is built (document and term counts). It distinguishes an empty store from a locked one from memories stranded under another project path
 - `memory_unlock`: verify the store password to enable encryption or access an encrypted store (5-attempt rate limit). Takes `passwordFile` (preferred) or `password`
 - `memory_forget`: permanently delete a memory by id
-- `memory_prune`: preview then permanently delete unwanted memories by id, text, or tag
+- `memory_prune`: preview then permanently delete unwanted memories by id, text, tag, `task`, `scope`, or `expired` (time-to-live elapsed)
 - `memory_delete_store`: permanently delete all memories and remove the storage file
 - `memory_reassign`: list and rebind **stranded** memories — records that no longer belong to the current worktree. Two kinds are recovered in bulk: memories whose recorded project directory no longer exists (renamed, moved, or deleted project), and legacy records that belong to no project at all. Memories owned by a *different project that still exists* are never taken over in bulk; they are only rebindable one at a time by naming their ids. Stranded memories are invisible to every other tool, so this is the recovery path.
 - `memory_export`: show/export stored memories. `scope: "visible"` (default) exports the current worktree's memories; `scope: "all"` exports every record in the store, including legacy global-scope entries that no project can see (they are reported separately as `legacyGlobal`). The output is bounded (default 200 entries / 32,000 chars, overridable with `maxEntries` / `maxChars`) so a large store cannot exhaust the model's context; a truncated export reports `truncated` and `total`.
