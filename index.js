@@ -2506,6 +2506,7 @@ async function filterMemories(memories, key, args = {}, index = null, dir = null
   const rawQuery = String(args.query || "").trim();
   const taskFilter = String(args.task || "").trim().toLowerCase();
   const scopeFilter = String(args.scope || "").trim().toLowerCase();
+  const pinnedFilter = args.pinned === undefined ? null : Boolean(args.pinned);
   const limit = Math.max(1, Math.min(Number(args.limit || 10), 50));
   const window = resolveTimeWindow(args);
   if (window.error) return { error: window.error };
@@ -2514,6 +2515,7 @@ async function filterMemories(memories, key, args = {}, index = null, dir = null
       visibleToProject(memory, key, dir) &&
       !isExpired(memory) &&
       inTimeWindow(memory, window) &&
+      (pinnedFilter === null || Boolean(memory.pinned) === pinnedFilter) &&
       (!taskFilter || String(memory.task || "").toLowerCase() === taskFilter) &&
       (!scopeFilter || String(memory.scope || "project").toLowerCase() === scopeFilter),
   );
@@ -3791,6 +3793,7 @@ let startupWarning = "";
           tags: tool.schema.array(tool.schema.string()).optional().describe("Hard filter: return only memories carrying one of these tags."),
           task: tool.schema.string().optional().describe("Hard filter: return only memories carrying this task/challenge label."),
           scope: tool.schema.enum(["project", "global", "workspace"]).optional().describe("Hard filter: return only memories stored with this scope."),
+          pinned: tool.schema.boolean().optional().describe("Hard filter: true returns only pinned memories, false only unpinned ones."),
           limit: tool.schema.number().int().min(1).max(50).optional().describe("Maximum memories to return."),
           mode: tool.schema.string().optional().describe("Ranking mode: keyword (BM25 lexical, default), semantic (embedding-based), or hybrid (BM25 + embedding fused via reciprocal rank fusion)."),
           last: tool.schema.string().optional().describe("Only memories updated within this window, e.g. 30m, 12h, 7d, 2w, 1y."),
@@ -3810,6 +3813,7 @@ let startupWarning = "";
               const filters = [
                 args.task ? `task=${cleanInline(args.task, 64)}` : null,
                 args.scope ? `scope=${cleanInline(args.scope, 32)}` : null,
+                args.pinned !== undefined ? `pinned=${Boolean(args.pinned)}` : null,
               ].filter(Boolean);
               return `No matching memories found${filters.length ? ` (${filters.join(", ")})` : ""}.`;
             }),
@@ -3823,6 +3827,7 @@ let startupWarning = "";
           limit: tool.schema.number().int().min(1).max(50).optional().describe("Maximum memories to return."),
           task: tool.schema.string().optional().describe("Hard filter: return only memories carrying this task/challenge label."),
           scope: tool.schema.enum(["project", "global", "workspace"]).optional().describe("Hard filter: return only memories stored with this scope."),
+          pinned: tool.schema.boolean().optional().describe("Hard filter: true returns only pinned memories, false only unpinned ones."),
           last: tool.schema.string().optional().describe("Only memories updated within this window, e.g. 30m, 12h, 7d, 2w, 1y."),
           after: tool.schema.string().optional().describe("Only memories updated at or after this time: ISO date (2026-10-01) or epoch."),
           before: tool.schema.string().optional().describe("Only memories updated at or before this time: ISO date (2026-10-01) or epoch."),
@@ -3839,20 +3844,27 @@ let startupWarning = "";
               const limit = Math.max(1, Math.min(Number(args.limit || 20), 50));
               const taskFilter = String(args.task || "").trim().toLowerCase();
               const scopeFilter = String(args.scope || "").trim().toLowerCase();
+              const pinnedFilter = args.pinned === undefined ? null : Boolean(args.pinned);
               const memories = vault.entries
                 .filter(
                   (memory) =>
                     visibleToProject(memory, projectKey(context), context?.worktree || context?.directory) &&
                     !isExpired(memory) &&
                     inTimeWindow(memory, window) &&
+                    (pinnedFilter === null || Boolean(memory.pinned) === pinnedFilter) &&
                     (!taskFilter || String(memory.task || "").toLowerCase() === taskFilter) &&
                     (!scopeFilter || String(memory.scope || "project").toLowerCase() === scopeFilter),
                 )
                 .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt))
                 .slice(0, limit);
+              const filters = [
+                taskFilter ? `task=${cleanInline(args.task, 64)}` : null,
+                scopeFilter ? `scope=${cleanInline(args.scope, 32)}` : null,
+                pinnedFilter !== null ? `pinned=${pinnedFilter}` : null,
+              ].filter(Boolean);
               return memories.length
                 ? memories.map(formatMemory).join("\n") + recallScopeNote(memories)
-                : `No memories saved yet${taskFilter || scopeFilter ? ` (${[taskFilter ? `task=${cleanInline(args.task, 64)}` : null, scopeFilter ? `scope=${cleanInline(args.scope, 32)}` : null].filter(Boolean).join(", ")})` : ""}.`;
+                : `No memories saved yet${filters.length ? ` (${filters.join(", ")})` : ""}.`;
             }),
           );
         },
@@ -4227,6 +4239,9 @@ async execute(args, context) {
           task: tool.schema.string().optional().describe("Delete memories carrying this task/challenge label (exact, case-insensitive)."),
           scope: tool.schema.enum(["project", "global", "workspace"]).optional().describe("Narrow deletion to this memory scope. Can be used alone to delete all visible memories in that scope."),
           expired: tool.schema.boolean().optional().describe("Set true to match only memories whose time-to-live has elapsed. Can be used alone to delete all expired visible memories."),
+          last: tool.schema.string().optional().describe("Only match memories updated within this window, e.g. 30m, 12h, 7d, 2w, 1y."),
+          after: tool.schema.string().optional().describe("Only match memories updated at or after this time: ISO date (2026-10-01) or epoch."),
+          before: tool.schema.string().optional().describe("Only match memories updated at or before this time: ISO date (2026-10-01) or epoch."),
           confirm: tool.schema.boolean().optional().describe("Set true only after the user has approved the matching deletion."),
         },
         async execute(args, context) {
@@ -4236,10 +4251,12 @@ async execute(args, context) {
           const task = String(args.task || "").trim().toLowerCase();
           const scopeFilter = String(args.scope || "").trim().toLowerCase();
           const expiredOnly = args.expired === true;
+          const window = resolveTimeWindow(args);
+          if (window.error) return window.error;
           const hasContentSelector = ids.size > 0 || !!query || tags.length > 0 || !!task;
-          const hasSelector = hasContentSelector || !!scopeFilter || expiredOnly;
+          const hasSelector = hasContentSelector || !!scopeFilter || expiredOnly || window.active;
           if (!hasSelector)
-            return "Choose at least one id, query, tag, task, scope, or expired before deleting memories.";
+            return "Choose at least one id, query, tag, task, scope, expired, or time window (last/after/before) before deleting memories.";
           return guarded(() =>
             withStoreGuard(async () => {
               await ensureLoaded(file, autoPassword);
@@ -4254,7 +4271,8 @@ async execute(args, context) {
                 if (!visibleToProject(memory, projectKey(context), context?.worktree || context?.directory)) return false;
                 if (scopeFilter && String(memory.scope || "project").toLowerCase() !== scopeFilter) return false;
                 if (expiredOnly && !isExpired(memory)) return false;
-                if (!hasContentSelector) return true; // scope/expired-only: everything visible matching those constraints
+                if (!inTimeWindow(memory, window)) return false;
+                if (!hasContentSelector) return true; // scope/expired/time-only: everything visible matching those constraints
                 if (ids.has(memory.id)) return true;
                 if (query && [memory.text, memory.source, ...(memory.tags || [])].filter(Boolean).join(" ").toLowerCase().includes(query)) return true;
                 if (task && String(memory.task || "").toLowerCase() === task) return true;
@@ -4669,15 +4687,15 @@ async execute(args, context) {
         args: {},
         async execute() {
           return [
-            "OpenMind v7.6.0 — Quick help",
+            "OpenMind v7.7.0 — Quick help",
             "",
             "Tools:",
             "  memory_remember {text,tags,source,pinned,dedupe,scope,task,expires} - save a project fact",
-            "  memory_recall {query,tags,task,scope,limit,last,after,before} - search (use -term to exclude)",
-            "  memory_list {limit,task,scope,last,after,before}   - recent visible memories",
+            "  memory_recall {query,tags,task,scope,pinned,limit,last,after,before} - search (use -term to exclude)",
+            "  memory_list {limit,task,scope,pinned,last,after,before}   - recent visible memories",
             "  memory_update {id,text,tags,source,pinned,task,scope,expires}  - edit by id (short or full)",
             "  memory_forget {ids:[]}                            - delete by id",
-            "  memory_prune {ids,tags,query,task,scope,expired,confirm} - bulk delete (preview first)",
+            "  memory_prune {ids,tags,query,task,scope,expired,last,after,before,confirm} - bulk delete (preview first)",
             "  memory_delete_store {confirm:true}                - delete everything + file",
             "  memory_export {scope,task,memoryScope,maxEntries,maxChars} - backup as JSON (capped: 200/32k)",
             "  memory_import {data|file,confirm,onConflict,reassignToCurrent,task}",
@@ -4710,6 +4728,7 @@ async execute(args, context) {
             "  - Label a memory with task:<name> (memory_remember task) and filter with memory_recall/memory_list {task}.",
             "  - Finished a task? Archive it with memory_export {task} and delete it with memory_prune {task,confirm:true}.",
             "  - Temporary lead? Save with expires:'7d'; expired memories hide until removed with memory_prune {expired:true,confirm:true}.",
+            "  - Narrow by pin with memory_recall/memory_list {pinned:true}; clean old facts with memory_prune {last:'30d',confirm:true}.",
           ].join("\n");
         },
       }),

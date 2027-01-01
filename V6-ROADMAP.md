@@ -9,7 +9,7 @@ the current tree, i.e. none of these are caught by the existing suite.
 
 
 
-## Status (as of 7.6.0)
+## Status (as of 7.7.0)
 
 **Shipped in 6.0.0 — P0 #1, #2, #3, #4, #5 and #20.** All five correctness bugs are
 fixed and each one is pinned by a regression test, so a reintroduction is caught before release.
@@ -259,6 +259,13 @@ but are hidden from `memory_recall`, `memory_list`, `memory_tags`, `memory_stats
 active counts, and injection; stats reports `expired` and points to
 `memory_prune {expired:true}` for preview/confirmed cleanup. `expires` composes
 with `task`/`scope` selectors as an AND constraint.
+
+**Shipped in 7.7.0 — pinned filters and time-window pruning.** `memory_recall`
+and `memory_list` accept `pinned: true|false` as a hard filter, composable with
+`task`, `scope`, and time windows, and reported in filter-aware empty states.
+`memory_prune` accepts `last`/`after`/`before` using the same window semantics as
+recall/list: standalone to sweep by recency, or as an AND constraint alongside
+`task`/`scope`/`expired`/text selectors, always behind the preview/confirm gate.
 
 ---
 
@@ -565,5 +572,6 @@ each historical fixture and asserts the v6 result.
 | **v7.5.12 (tag filters + empty hints)** — shipped | memory_tags task/scope filters + filter-aware no-match messages | Inspect tag vocabulary per task/scope; empty recall/list/tags name the active filter. |
 | **v7.5.13 (import task override)** — shipped | memory_import task label override | Restore an archive of another challenge into a named task without rewriting the payload. |
 | **v7.6.0 (TTL)** — shipped | expires on memory_remember/memory_update + memory_prune {expired} | Time-bound leads and temporary facts expire automatically and can be cleaned up safely. |
+| **v7.7.0 (precision selection)** — shipped | pinned filters on recall/list + time-window pruning | Narrow what you see by pin state and sweep stale facts by recency under preview/confirm. |
 | **v6.3.3 (session identity)** — shipped | `useSessionProject` plugin option: session-scoped project key | Closes the last open project-identity gap: the instance project no longer silently wins over a deliberately moved session. |
 | **v6.4 (security + reach)** | P2 #14 Argon2id re-key, P2 #15 npm publish, #13 semantic recall | Argon2id is a cheap, high-value hardening; publishing makes the fixes usable by others. |
